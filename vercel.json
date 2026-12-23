@@ -1,5 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": null,
+  "installCommand": "",
+  "outputDirectory": "public",
   "regions": ["icn1"],
-  "functions": { "api/judge.py": { "maxDuration": 30 } }
+  "functions": {
+    "api/judge.py": { "maxDuration": 30, "excludeFiles": "{desktop/**,public/**,ci/**}" }
+  }
 }
