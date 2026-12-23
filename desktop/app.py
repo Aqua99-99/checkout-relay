@@ -935,7 +935,7 @@ class App(tk.Tk):
         """검사하는 동안, 무엇을 밖으로 보내는지 알려준다."""
         if self.note is not None:
             self.note.config(text="파일이 무엇인지 알아보려고 파일 이름과, 개인정보를 가린 내용 일부를\n"
-                             "외부 AI(Google)로 보내요. 가리기가 놓치는 내용이 있을 수 있어요.\n"
+                             "외부 AI(OpenAI)로 보내요. 가리기가 놓치는 내용이 있을 수 있어요.\n"
                              "로그인은 사이트 이름과 계정을 빼고, 생긴 때와 들어간 횟수만 보내요."
                              if self.outside() else "이번 검사는 이미 AI로 보냈어요. 끈 것은 다음 검사부터 적용돼요."
                              if self.sent else "이 PC 안에서 판단해요. 밖으로 보내지 않아요.")

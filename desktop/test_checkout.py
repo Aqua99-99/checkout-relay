@@ -797,7 +797,7 @@ class CheckoutTest(unittest.TestCase):
             first = []
             gui.work = lambda job, done: (first.append(said()), gui.toggle_ai(), out.append(job()))      # 안내가 뜬 사이에 스위치를 끔
             gui.search([])
-            self.assertIn("외부 AI(Google)로 보내요", first[0])
+            self.assertIn("외부 AI(OpenAI)로 보내요", first[0])
             self.assertIn("밖으로 보내지 않아요", said())
             self.assertEqual((sent.call_count, logins.call_count), (0, 0))
             self.assertIn("AI 끔", out[-1][2])

@@ -6,7 +6,7 @@ for f in public/Checkout.exe public/index.html public/version.json api/judge.py;
 mkdir -p api public
 cp "$bundle/public/Checkout.exe" "$bundle/public/index.html" "$bundle/public/version.json" public/
 cp "$bundle/api/judge.py" api/judge.py
-git rm -q --ignore-unmatch Checkout.exe index.html desktop/demo.py      # 이제 안 쓰는 예전 파일
+git rm -q --ignore-unmatch Checkout.exe index.html test_checkout.py desktop/demo.py desktop/CHANGELOG.md      # 이제 안 쓰는 예전 파일
 git add public api/judge.py
 if git diff --cached --quiet; then echo "바뀐 것이 없어요"; exit 0; fi
 # 비공개 저장소의 무료 Vercel은 프로젝트 주인의 커밋만 배포한다. 이 자동화를 부른 커밋의 작성자를 그대로 쓴다.

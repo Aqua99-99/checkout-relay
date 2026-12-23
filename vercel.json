@@ -6,6 +6,6 @@
   "outputDirectory": "public",
   "regions": ["icn1"],
   "functions": {
-    "api/judge.py": { "maxDuration": 45, "excludeFiles": "{desktop/**,public/**,ci/**}" }
+    "api/judge.py": { "maxDuration": 45, "excludeFiles": "{desktop/**,public/**,ci/**,docs/**}" }
   }
 }
