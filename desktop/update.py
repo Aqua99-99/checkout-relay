@@ -1,4 +1,5 @@
-"""자동 업데이트. 다운로드 페이지에 더 새 버전이 있는지 보고, 사용자가 누르면 받아서 바꾼다.
+"""자동 업데이트. 켜져 있는 동안 5분마다 다운로드 페이지에 더 새 버전이 있는지 본다.
+쓰는 중이면 사용자가 누를 때, 작업 표시줄에서 기다리는 중이면 알아서 받아 바꾼다.
 
 - 주소는 우리 사이트 하나로 고정한다. 다른 곳으로 넘겨도 따라가지 않는다.
 - 파일 확인값(SHA-256)과 크기가 맞을 때만 바꾼다. 틀리면 지금 버전을 그대로 둔다.
@@ -99,9 +100,9 @@ def swap(exe, new):
         raise
 
 
-def start_again(exe):
+def start_again(exe, *options):
     # PyInstaller로 만든 프로그램이 자기 자신을 새로 켤 때는 물려받은 설정을 지워야 한다
-    return subprocess.Popen([str(exe)], cwd=exe.parent, env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}, close_fds=True)
+    return subprocess.Popen([str(exe), *options], cwd=exe.parent, env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}, close_fds=True)
 
 
 def sweep(exe):

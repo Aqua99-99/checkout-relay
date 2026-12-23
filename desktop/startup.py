@@ -1,5 +1,5 @@
 """윈도우에 남기는 앱 설정 두 가지: 로그인할 때 자동 실행, AI 판단 켬/끔.
-둘 다 지금 로그인한 계정에만 적용되고, 사용자가 화면에서 직접 켜고 끈다."""
+둘 다 지금 로그인한 계정에만 적용된다. 자동 실행은 처음 켤 때 등록하면서 화면에 알리고, 언제든 끌 수 있다."""
 import sys
 from pathlib import Path
 
@@ -53,6 +53,32 @@ def turn(on, name=NAME):
     _write(APPROVED, name, None)
     _write(RUN, name, command() if on else None)
     return is_on(name)
+
+
+def switch(on):
+    """사용자가 고른 것을 기억하면서 바꾼다. 한 번 끄면 다시 저절로 켜지지 않는다."""
+    now = turn(on)
+    if sys.platform == "win32":
+        _write(OURS, "Startup", int(on))
+    return now
+
+
+def prepare():
+    """exe를 처음 켰을 때 한 번 등록한다. 방금 등록했으면 True (화면에서 알려야 한다)."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return False                        # 소스로 켠 개발용 실행은 등록하지 않는다
+    try:
+        chosen = _read(OURS, "Startup")
+        if chosen is None:
+            flag = _read(APPROVED, NAME)
+            if isinstance(flag, bytes) and flag[:1] and flag[0] & 1:
+                return False                # 작업 관리자에서 이미 껐다
+            return switch(True)
+        if chosen == 1 and _read(RUN, NAME) not in (None, command()):
+            turn(True)                      # exe를 옮겼으면 새 위치로 고친다
+    except OSError:
+        pass                                # 학교 정책으로 막혀 있어도 앱은 돌아가야 한다
+    return False
 
 
 def ai_wanted():

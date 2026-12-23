@@ -1053,7 +1053,7 @@ class CheckoutTest(unittest.TestCase):
                 bottom = gui.winfo_rooty() + gui.winfo_height()
                 self.assertGreater(gui.sheet.c.winfo_height(), gui.px(150))     # 목록이 눌려 사라지지 않는다
                 self.assertLessEqual(gui.go.winfo_rooty() + gui.go.winfo_height(), bottom)
-                self.assertLessEqual(gui.news_box.winfo_rooty() + gui.news_box.winfo_height(), bottom)      # 왼쪽 칸도 안 잘린다
+                self.assertLessEqual(gui.version.winfo_rooty() + gui.version.winfo_height(), bottom)      # 왼쪽 칸도 안 잘린다
                 self.assertEqual(set(gui.sheet.rows), {i.id for i in items})
                 key = next(iter(gui.sheet.rows))                  # 줄을 진짜로 누른다
                 row, was = gui.sheet.rows[key], gui.lines[key].checked
@@ -1074,6 +1074,12 @@ class CheckoutTest(unittest.TestCase):
                     gui.toggle_ai()
                     self.assertEqual(gui.use_ai, not before)
                 gui.update()
+                gui.view, gui.fresh = "results", {"build": 99}    # 새 버전 알림
+                gui.offer_update()
+                gui.update()
+                self.assertGreater(gui.news_box.winfo_height(), gui.px(30))
+                self.assertGreater(gui.sheet.c.winfo_height(), gui.px(120))
+                gui.fresh = None
                 gui.deleting(items[:3])                           # 하나씩 지워지는 화면
                 for e in (("start", 0, None), ("end", 0, None), ("start", 1, None), ("end", 1, "사용 중"), ("start", 2, None)):
                     gui.events.put(e)
@@ -1116,6 +1122,26 @@ class CheckoutTest(unittest.TestCase):
                 gui.finish(([(items[0], None)], ([], 0), []))
                 gui.update()
                 self.assertEqual(errors, [])
+                if app.sys.platform == "win32":                   # 윈도우가 종료할 때 보내는 물음을 똑같이 보내 본다
+                    import ctypes
+                    from ctypes import wintypes
+                    ask = ctypes.WinDLL("user32").SendMessageW
+                    ask.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+                    ask.restype = ctypes.c_ssize_t
+                    gui.watched = 0
+                    gui.guard()
+                    self.assertTrue(gui.watched)
+                    gui.cleaned_at = 0.0
+                    self.assertEqual(ask(gui.watched, app.power.QUERY, 0, 0), 0)        # 아직 정리 전: 잠깐 멈춘다
+                    ask(gui.watched, app.power.END, 0, 0)
+                    self.assertTrue(gui.back)                     # 취소하면 돌아온다
+                    gui.come_back()
+                    gui.update()
+                    self.assertEqual(gui.state(), "normal")
+                    self.assertEqual(ask(gui.watched, app.power.QUERY, 0, app.power.CRITICAL), 1)      # 강제 종료는 안 붙잡는다
+                    gui.cleaned_at = app.time.time()
+                    self.assertEqual(ask(gui.watched, app.power.QUERY, 0, 0), 1)        # 정리했으면 바로 꺼진다
+                    self.assertEqual(errors, [])
             finally:
                 gui.destroy()
 
@@ -1304,6 +1330,23 @@ class CheckoutTest(unittest.TestCase):
             self.assertTrue(startup.ai_wanted())
             startup.save_ai(False)
             self.assertFalse(startup.ai_wanted())
+            # 처음 켤 때 한 번 등록하고, 사용자가 끄면 다시 켜지 않는다
+            self.assertFalse(startup.prepare())                   # 소스로 켠 것은 등록하지 않는다
+            self.assertEqual(store[startup.RUN], {})
+            with mock.patch.object(startup.sys, "frozen", True, create=True):
+                self.assertTrue(startup.prepare())
+                self.assertTrue(startup.is_on())
+                self.assertFalse(startup.prepare())               # 두 번째부터는 조용하다
+                store[startup.RUN]["Checkout"] = '"C:\\old\\Checkout.exe" --startup'
+                startup.prepare()
+                self.assertTrue(startup.is_on())                  # exe를 옮기면 새 위치로
+                startup.switch(False)
+                self.assertFalse(startup.prepare())
+                self.assertFalse(startup.is_on())
+                store.clear()
+                store[startup.APPROVED] = {"Checkout": b"\x03" + bytes(11)}
+                self.assertFalse(startup.prepare())               # 작업 관리자에서 껐으면 존중한다
+                self.assertEqual(store.get(startup.RUN, {}), {})
 
     @unittest.skipUnless(__import__("sys").platform == "win32", "윈도우에서만")
     def test_real_windows_startup_entry(self):
@@ -1499,6 +1542,69 @@ class CheckoutTest(unittest.TestCase):
         self.assertNotIn("note", relay.clean_logins({"logins": [{**good, "note": "x"}]})[0])
         with self.assertRaises(ValueError):
             relay.clean_logins({"logins": [good] * 41})
+
+
+    def test_shutdown_notice_only_when_not_cleaned(self):
+        from unittest import mock
+        app = self.load_app()
+        gui = app.App.__new__(app.App)
+        gui.cleaned_at = 0.0
+        self.assertTrue(gui.unsaved())
+        gui.cleaned_at = app.time.time()
+        self.assertFalse(gui.unsaved())
+        gui.cleaned_at -= 700                                     # 정리하고 한참 더 썼을 수 있다
+        self.assertTrue(gui.unsaved())
+        did = []
+        gui.destroy, gui.rest = lambda: did.append("끔"), lambda: did.append("기다림")
+        gui.busy, gui.view = True, "deleting"
+        gui.closing()
+        self.assertEqual(did, [])                                 # 지우는 중에는 안 닫힌다
+        gui.busy, gui.view = False, "results"
+        ask = app.messagebox.askyesnocancel
+        with mock.patch.object(app.startup, "is_on", return_value=True):
+            for ask.return_value, want in ((None, []), (False, ["기다림"]), (True, ["끔"])):
+                did.clear()
+                gui.closing()
+                self.assertEqual(did, want)
+        gui.cleaned_at = app.time.time()
+        did.clear()
+        ask.return_value = None
+        gui.closing()
+        self.assertEqual(did, ["끔"])                              # 정리했으면 묻지 않고 닫는다
+        self.assertFalse(app.power.watch(0, None, None))
+        self.assertLess(len(app.power.MESSAGE), 256)              # 윈도우가 받는 길이
+
+
+    def test_update_waits_when_used_and_runs_when_idle(self):
+        import queue
+        app = self.load_app()
+        gui = app.App.__new__(app.App)
+        did = []
+        gui.news, gui.fresh, gui.tried, gui.busy, gui.sleeping = queue.Queue(), None, 0, False, False
+        gui.after, gui.offer_update = lambda *a: None, lambda: did.append("알림")
+
+        def install(ask=True):
+            did.append("설치" if ask else "저절로 설치")
+            gui.tried = gui.fresh["build"]
+        gui.install_update = install
+        gui.news.put(None)
+        gui.hear_update()
+        self.assertEqual(did, [])
+        for build in (9, 9, 8):                                   # 같은 소식은 한 번만 알린다
+            gui.news.put({"build": build})
+        gui.hear_update()
+        self.assertEqual((did, gui.fresh["build"]), (["알림"], 9))      # 쓰는 중에는 저절로 바꾸지 않는다
+        gui.sleeping = True
+        gui.busy = True
+        gui.hear_update()
+        self.assertEqual(did, ["알림"])
+        gui.busy = False
+        gui.hear_update()
+        gui.hear_update()
+        self.assertEqual(did, ["알림", "저절로 설치"])             # 실패해도 같은 버전을 되풀이하지 않는다
+        gui.news.put({"build": 10})
+        gui.hear_update()
+        self.assertEqual(did[2:], ["알림", "저절로 설치"])
 
 
 if __name__ == "__main__":

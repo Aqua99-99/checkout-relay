@@ -17,6 +17,7 @@ import accounts
 import ai
 import core
 import logo
+import power
 import startup
 import update
 
@@ -473,24 +474,74 @@ class App(tk.Tk):
         self.rows, self.now = [], (0, "", 0.0)     # 기다리는 화면의 단계와 지금 위치
         self.view, self.note, self.body, self.sent = "", None, None, False
         self.sheet = None
+        self.cleaned_at = 0.0               # 마지막으로 정리를 마쳤거나, 지울 것이 없다고 확인한 때
+        self.back, self.watched = False, 0  # 종료를 취소하고 돌아왔는지, 종료 알림을 붙인 창
+        self.first = startup.prepare()      # 처음 켜서 방금 자동 실행을 등록했는지
         self.ai_switch = self.auto_switch = lambda on: None
+        self.protocol("WM_DELETE_WINDOW", self.closing)
+        self.bind("<Map>", self.wake)
+        self.after(300, self.guard)
         self.bind_all("<MouseWheel>", lambda e: self.sheet and self.sheet.wheel(e.delta))
         self.after(80, self.poll)
-        self.news, self.fresh = queue.Queue(), None
+        self.news, self.fresh, self.tried = queue.Queue(), None, 0
         if update.possible():
             threading.Thread(target=self.look_for_update, daemon=True).start()
             self.after(500, self.hear_update)
         self.sleeping = "--startup" in sys.argv
         if self.sleeping:                   # 자동 실행: 작업 표시줄에서 기다리다가 창을 열면 검사한다
             self.waiting("체크아웃이 켜져 있어요", "자리를 뜰 때 이 창을 열면 바로 검사해요")
-            self.bind("<Map>", self.wake)
             self.iconify()
         else:
             self.search([])
 
-    def wake(self, _=None):
-        if self.sleeping and self.state() == "normal":
-            self.sleeping = False
+    def wake(self, event=None):
+        if self.sleeping and self.state() == "normal" and (event is None or event.widget is self):
+            self.search([])
+
+    def rest(self):
+        """작업 표시줄에서 기다린다. 창을 다시 열면 검사한다."""
+        self.waiting("체크아웃이 켜져 있어요", "자리를 뜰 때 이 창을 열면 바로 검사해요")
+        self.iconify()
+        self.after(400, lambda: setattr(self, "sleeping", True))
+
+    def closing(self):
+        """창의 X. 켜 두어야 PC를 끌 때 알려줄 수 있어서 한 번 물어본다."""
+        if self.busy and self.view == "deleting":
+            return                          # 지우는 도중에는 닫지 않는다
+        if not self.busy and self.unsaved() and startup.is_on():
+            answer = messagebox.askyesnocancel(
+                "체크아웃을 끌까요?", "켜 두면 PC를 끌 때 정리했는지 알려드려요.\n\n"
+                "예: 완전히 끄기\n아니요: 작업 표시줄에서 기다리기", default="no")
+            if answer is None:
+                return
+            if not answer:
+                self.rest()
+                return
+        self.destroy()
+
+    def unsaved(self):
+        """PC를 끌 때 알려야 하는지. 정리한 지 10분이 지나면 그사이 또 썼을 수 있다고 본다."""
+        return time.time() - self.cleaned_at > 600
+
+    def guard(self):
+        """PC 종료 알림을 창에 붙인다. 창이 새로 만들어졌으면 다시 붙인다."""
+        try:
+            window = int(self.wm_frame(), 16)
+            if window != self.watched and power.watch(window, self.unsaved, lambda: setattr(self, "back", True)):
+                self.watched = window
+        except (ValueError, OSError, AttributeError):
+            pass
+        self.after(3000, self.guard)
+
+    def come_back(self):
+        """사용자가 종료를 취소했다. 창을 앞으로 꺼내 바로 검사한다."""
+        self.back = False
+        self.sleeping = False
+        self.deiconify()
+        self.lift()
+        self.attributes("-topmost", True)
+        self.after(800, lambda: self.attributes("-topmost", False))
+        if self.view != "results":
             self.search([])
 
     def px(self, n):
@@ -672,42 +723,60 @@ class App(tk.Tk):
     def toggle_auto(self):
         want = not startup.is_on()
         try:
-            now = startup.turn(want)
+            now = startup.switch(want)
         except OSError as e:
             messagebox.showerror("자동 실행을 바꾸지 못했어요", f"이 PC의 설정 때문에 막혔을 수 있어요.\n{e}")
             return
         self.auto_switch(now)
         if now:
             messagebox.showinfo("자동 실행을 켰어요", "이 계정으로 로그인하면 체크아웃이 작업 표시줄에서 기다려요.\n"
-                                "자리를 뜰 때 창을 열면 바로 검사해요.\n\n프로그램 파일을 옮기면 다시 켜야 해요.")
+                                "PC를 끌 때 아직 정리하지 않았으면 알려드려요.\n\n프로그램 파일을 옮기면 다시 켜야 해요.")
         elif want:
             messagebox.showwarning("자동 실행을 켜지 못했어요", "윈도우에서만 쓸 수 있거나, 이 PC의 설정 때문에 막혔어요.")
 
     # ------------------------------------------------ 업데이트
 
     def look_for_update(self):
+        """켜져 있는 동안 5분마다 확인한다. 뒤에서만 돌고 화면은 건드리지 않는다."""
         update.sweep(OWN)
-        self.news.put(update.newer())
+        while True:
+            self.news.put(update.newer())
+            time.sleep(300)
 
     def hear_update(self):
         try:
-            self.fresh = self.news.get_nowait()
+            while True:
+                found = self.news.get_nowait()
+                if found and found["build"] > (self.fresh or {"build": 0})["build"]:
+                    self.fresh = found
+                    self.offer_update()
         except queue.Empty:
-            self.after(500, self.hear_update)
-            return
-        self.offer_update()
+            pass
+        # 작업 표시줄에서 기다리는 중이면 방해되지 않으니 알아서 바꾼다. 같은 버전은 한 번만 해 본다
+        if self.fresh and self.sleeping and not self.busy and self.fresh["build"] > self.tried:
+            self.install_update(ask=False)
+        self.after(1000, self.hear_update)
 
     def offer_update(self):
-        """저절로 바꾸지 않고 단추만 보여준다."""
-        if self.fresh and self.view == "results":
-            self.link(self.news_box, "새 버전으로 업데이트", self.install_update, 13).pack(side="left", padx=(self.px(4), 0))
+        """쓰는 중이면 저절로 바꾸지 않고, 목록 위에 알리기만 한다."""
+        if not self.fresh or self.view != "results":
+            return
+        for w in self.news_box.winfo_children():
+            w.destroy()
+        card = self.card(self.news_box, "#DCEBFC")
+        card.pack(fill="x", padx=(0, self.px(10)), pady=(0, self.px(12)))
+        self.link(card, "지금 업데이트", self.install_update, 14).pack(side="right", padx=self.px(8), pady=self.px(4))
+        self.label(card, f"새 버전이 나왔어요 (버전 {update.BUILD} → {self.fresh['build']})", 13, "#0B3D73", True).pack(
+            side="left", padx=self.px(16), pady=self.px(10))
+        self.round_off(card)
 
-    def install_update(self):
+    def install_update(self, ask=True):
         if self.busy or not self.fresh:
             return
-        if not messagebox.askokcancel("새 버전으로 업데이트", "새 버전을 받아 프로그램을 다시 켤게요.\n"
-                                      "지금 목록은 닫히고, 켜진 뒤에 처음부터 다시 검사해요. 아무것도 지우지 않아요."):
+        if ask and not messagebox.askokcancel("새 버전으로 업데이트", "새 버전을 받아 프로그램을 다시 켤게요.\n"
+                                              "지금 목록은 닫히고, 켜진 뒤에 처음부터 다시 검사해요. 아무것도 지우지 않아요."):
             return
+        self.tried, quiet = self.fresh["build"], not ask
         self.waiting("새 버전으로 바꾸고 있어요", "끝나면 저절로 다시 켜져요", UPDATE_STEPS)
 
         def job():
@@ -715,19 +784,27 @@ class App(tk.Tk):
                 new = update.download(self.fresh, OWN, lambda part: self.at(0, f"{part:.0%}", part))
                 self.at(2)
                 update.swap(OWN, new)
-                update.start_again(OWN)
             except ValueError as e:
                 return str(e)
             except OSError as e:
                 return f"프로그램 파일을 바꾸지 못했어요. 지금 버전을 그대로 써도 돼요.\n{e}"
-        self.work(job, self.updated)
+        self.work(job, lambda error: self.updated(error, quiet))
 
-    def updated(self, error):
-        if error:
+    def updated(self, error, quiet=False):
+        hidden = self.state() == "iconic"
+        if not error:
+            try:                            # 작업 표시줄에 있던 것은 새 버전도 작업 표시줄에서 시작한다
+                update.start_again(OWN, *(["--startup"] if hidden else []))
+            except OSError as e:
+                error = f"새 버전으로 바꿨지만 다시 켜지 못했어요. 프로그램을 직접 켜주세요.\n{e}"
+        if not error:
+            self.destroy()
+        elif quiet and hidden:              # 뒤에서 하던 일이라 조용히 넘어가고 하던 대로 기다린다
+            self.waiting("체크아웃이 켜져 있어요", "자리를 뜰 때 이 창을 열면 바로 검사해요")
+            self.sleeping = True
+        else:
             messagebox.showwarning("업데이트하지 못했어요", error)
             self.search([])
-        else:
-            self.destroy()
 
     # ------------------------------------------------ 공통
 
@@ -770,6 +847,8 @@ class App(tk.Tk):
                     done(result)
         except queue.Empty:
             pass
+        if self.back:
+            self.come_back()
         self.after(80, self.poll)
 
     # ------------------------------------------------ 1. 켜자마자 검사
@@ -1100,8 +1179,10 @@ class App(tk.Tk):
     # ------------------------------------------------ 2. 결과 화면
 
     def results(self, found):
-        items, problems, status = found
+        items, problems, status = self.found = found
         self.items, self.problems = items, problems
+        if not problems and not self.open_ and not any(i.checked for i in items):
+            self.cleaned_at = time.time()   # 지우라고 권할 것이 없다
         self.kind_, self.state_, self.view = "", "", "results"
         page = self.page()
         self.side(page).pack(side="left", fill="y", padx=(self.px(20), self.px(22)), pady=(self.px(16), self.px(12)))
@@ -1110,6 +1191,8 @@ class App(tk.Tk):
 
         self.label(main, f"흔적 {len(items)}개를 찾았어요" if items else "남은 흔적이 없어요", 25, INK, True).pack(anchor="w")
         self.label(main, status, 13, SUB).pack(anchor="w", pady=(self.px(1), self.px(12)))
+        self.news_box = tk.Frame(main, bg=BG)
+        self.news_box.pack(fill="x")
         self.notices(main, problems)
 
         tools = tk.Frame(main, bg=BG)
@@ -1175,9 +1258,8 @@ class App(tk.Tk):
         self.auto_switch = self.switch(card, "자동 실행", self.toggle_auto)
         self.auto_switch(startup.is_on())
         self.round_off(card)
-        self.news_box = tk.Frame(side, bg=BG)
-        self.news_box.pack(anchor="w", padx=self.px(8), pady=(self.px(6), 0))
-        self.label(self.news_box, f"버전 {update.BUILD}" if update.BUILD else "직접 만든 버전", 12, SUB).pack(side="left", padx=(self.px(6), 0))
+        self.version = self.label(side, f"버전 {update.BUILD}" if update.BUILD else "직접 만든 버전", 12, SUB)
+        self.version.pack(anchor="w", padx=self.px(14), pady=(self.px(6), 0))
         return side
 
     @staticmethod
@@ -1188,6 +1270,8 @@ class App(tk.Tk):
     def notices(self, main, problems):
         """목록 위의 노란 알림."""
         lines = []
+        if self.first:
+            lines.append(("로그인할 때 저절로 켜지게 해뒀어요. PC를 끌 때 정리했는지 알려드려요", "자동 실행 끄기", self.refuse_auto))
         if self.open_:
             lines.append((", ".join(core.APPS[x] for x in self.open_) + ": 켜져 있어 로그인과 기록을 아직 못 봤어요", "닫고 검사", self.close_and_search))
         if not self.start_found:
@@ -1216,6 +1300,11 @@ class App(tk.Tk):
             word.pack(side="left", fill="x", expand=True, padx=(self.px(8), self.px(4)))
             word.bind("<Configure>", lambda e, word=word: word.config(wraplength=max(self.px(200), e.width - self.px(4))))
         self.round_off(card)
+
+    def refuse_auto(self):
+        self.first = False
+        self.toggle_auto()
+        self.results(self.found)
 
     def segments(self, parent, options, pick):
         """나란히 붙은 선택 단추. 돌려주는 함수에 값을 넣으면 그 칸이 켜진다."""
@@ -1366,6 +1455,8 @@ class App(tk.Tk):
         page = self.page()
         self.brand(page).place(x=self.px(24), y=self.px(16))
         good = not failed and not problems
+        if good:
+            self.cleaned_at = time.time()
         box = tk.Frame(page, bg=BG)
         box.place(relx=0.5, rely=0.51, anchor="center")
         tk.Label(box, image=self.big_mark(good), bg=BG, bd=0).pack()
@@ -1419,6 +1510,7 @@ class App(tk.Tk):
 
     def shutdown(self):
         if sys.platform == "win32" and messagebox.askyesno("PC 끄기", "PC를 끌까요?"):
+            self.cleaned_at = time.time()   # 여기서 끄는 것은 알고 끄는 것이라 다시 묻지 않는다
             subprocess.run(["shutdown", "/s", "/t", "0"], creationflags=0x08000000)
 
 
