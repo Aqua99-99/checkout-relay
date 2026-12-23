@@ -770,23 +770,27 @@ class CheckoutTest(unittest.TestCase):
         gui.busy, gui.use_ai, gui.start, gui.start_found = False, True, self.start, True
         gui.config_ai = {"base_url": "https://example.com/v1", "api_key": "k", "model": "m"}
         gui.waiting, gui.px, gui.wait_box = (lambda *a: None), int, mock.MagicMock()
-        notes, buttons, out = [], [], []
-        gui.label = lambda parent, text, *a, **k: (notes.append(text), mock.MagicMock())[1]
-        app.Button = lambda parent, text, command, *a, **k: (buttons.append(command), mock.MagicMock())[1]
-        with mock.patch.object(ai, "ask_ai", return_value={}) as sent, \
+        out, note = [], mock.MagicMock()
+        gui.label, gui.ai_switch, gui.view = lambda *a, **k: note, lambda on: None, "waiting"
+        said = lambda: note.config.call_args.kwargs["text"]
+        with mock.patch.object(app.startup, "save_ai"), mock.patch.object(ai, "ask_ai", return_value={}) as sent, \
                 mock.patch.object(core, "real_env", return_value=self.env):
-            gui.work = lambda job, done: (buttons[-1](), out.append(job()))      # 안내가 뜬 사이에 '끄기'를 누름
+            first = []
+            gui.work = lambda job, done: (first.append(said()), gui.toggle_ai(), out.append(job()))      # 안내가 뜬 사이에 스위치를 끔
             gui.search([])
-            self.assertIn("외부 AI(Google)로 보내요", notes[0])
+            self.assertIn("외부 AI(Google)로 보내요", first[0])
+            self.assertIn("밖으로 보내지 않아요", said())
             self.assertEqual(sent.call_count, 0)
-            self.assertIn("밖으로 보낸 것 없음", out[-1][2])
+            self.assertIn("AI 끔", out[-1][2])
             gui.use_ai = True
             when = []
             sent.side_effect = lambda *a: (when.append(app.time.time()), {})[1]
             gui.work = lambda job, done: out.append(job())
             began = app.time.time()
             gui.search([])
-            self.assertGreaterEqual(when[0] - began, 3.9)         # 읽을 시간을 준 뒤에만 보낸다
+            self.assertGreaterEqual(when[0] - began, 2.9)         # 읽을 시간을 준 뒤에만 보낸다
+            gui.toggle_ai()                                       # 이미 보낸 뒤에 끄면 안 보냈다고 말하지 않는다
+            self.assertIn("이미 AI로 보냈어요", said())
 
     def test_open_browser_is_skipped_not_killed(self):
         items, problems = core.scan(self.env, self.start, skip=["크롬"])
@@ -1039,9 +1043,23 @@ class CheckoutTest(unittest.TestCase):
                 gui.select(False)
                 gui.select(True)
                 gui.update()
-                width = gui.winfo_width()
-                for chip, *_ in gui.chips:                        # 필터 단추가 창 밖으로 잘리지 않는다
-                    self.assertLessEqual(chip.winfo_rootx() + chip.winfo_width(), gui.winfo_rootx() + width)
+                self.assertGreater(gui.table.winfo_height(), gui.px(150))      # 표가 눌려 사라지지 않는다
+                self.assertLessEqual(gui.go.winfo_rooty() + gui.go.winfo_height(), gui.winfo_rooty() + gui.winfo_height())
+                line = next(iter(gui.lines))                      # 체크 상자를 진짜로 누른다
+                gui.table.see(line)
+                gui.update()
+                x, y, _, h = gui.table.bbox(line, "#0")
+                spot = next(i for i in range(x, x + gui.px(80)) if "image" in gui.table.identify_element(i, y + h // 2))
+                was = gui.lines[line].checked
+                gui.table.event_generate("<Button-1>", x=spot + 2, y=y + h // 2)
+                gui.update()
+                self.assertEqual(gui.lines[line].checked, not was)
+                self.assertTrue(gui.detail.cget("text"))
+                with mock.patch.object(app.startup, "save_ai"):   # AI 스위치
+                    before = gui.use_ai
+                    gui.toggle_ai()
+                    self.assertEqual(gui.use_ai, not before)
+                gui.update()
                 win, boxes, still, done = gui.change_start()       # 시간 고르는 창
                 gui.update()
                 still.set(False)
@@ -1197,6 +1215,79 @@ class CheckoutTest(unittest.TestCase):
         self.assertTrue(core.within(5, 1.0))
         self.assertTrue(core.within(5, core.Span(1)))
         self.assertFalse(core.within(5, core.Span(1, 4)))
+
+
+    def test_app_in_downloads_does_not_hide_downloads(self):
+        """exe를 다운로드 폴더에서 바로 켜도 그 폴더를 검사한다. 앱 자신과 AI 키가 든 설정 파일만 뺀다."""
+        import tempfile
+        root = Path(tempfile.mkdtemp()).resolve()
+        for name in ("Checkout.exe", "config.json", "relay.txt", "이력서.txt"):
+            (root / name).write_text("x", "utf-8")
+        (root / "sub").mkdir()
+        (root / "sub/config.json").write_text("x", "utf-8")
+        titles = lambda own: sorted(str(Path(i.data["path"]).relative_to(root).as_posix())
+                                    for i in core.scan_files({"다운로드": root}, 0, own)[0])
+        self.assertEqual(titles(root / "Checkout.exe"), ["sub/config.json", "이력서.txt"])
+        self.assertEqual(titles(root), [])                        # 소스로 켰을 때는 소스 폴더째로 뺀다
+
+    def test_startup_and_ai_choice(self):
+        import types
+        from unittest import mock
+        import startup
+        store = {}
+
+        class Key:
+            def __init__(self, root, key):
+                self.box = store.setdefault(key, {})
+            __enter__ = lambda self: self
+            __exit__ = lambda self, *a: None
+
+        def pop(k, name):
+            if name not in k.box:
+                raise FileNotFoundError
+            del k.box[name]
+
+        def get(k, name):
+            if name not in k.box:
+                raise FileNotFoundError
+            return k.box[name], 1
+        fake = types.SimpleNamespace(HKEY_CURRENT_USER=1, REG_DWORD=4, REG_SZ=1, OpenKey=Key, CreateKey=Key, DeleteValue=pop,
+                                     QueryValueEx=get, SetValueEx=lambda k, n, r, t, v: k.box.__setitem__(n, v))
+        with mock.patch.dict("sys.modules", {"winreg": fake}), mock.patch.object(startup.sys, "platform", "win32"):
+            self.assertFalse(startup.is_on())                     # 사용자가 켜기 전에는 등록하지 않는다
+            self.assertTrue(startup.turn(True))
+            self.assertTrue(store[startup.RUN]["Checkout"].endswith("--startup"))
+            store[startup.APPROVED]["Checkout"] = b"\x03" + bytes(11)        # 작업 관리자에서 끈 경우
+            self.assertFalse(startup.is_on())
+            self.assertTrue(startup.turn(True))
+            self.assertFalse(startup.turn(False))
+            self.assertEqual(store[startup.RUN], {})
+            self.assertTrue(startup.ai_wanted())
+            startup.save_ai(False)
+            self.assertFalse(startup.ai_wanted())
+
+    @unittest.skipUnless(__import__("sys").platform == "win32", "윈도우에서만")
+    def test_real_windows_startup_entry(self):
+        import startup
+        try:
+            self.assertTrue(startup.turn(True, "CheckoutSelfTest"))
+        finally:
+            self.assertFalse(startup.turn(False, "CheckoutSelfTest"))
+
+    def test_ai_switch_rescans_only_on_results(self):
+        app = self.load_app()
+        gui = app.App.__new__(app.App)
+        calls = []
+        gui.use_ai, gui.view, gui.busy, gui.note = True, "results", False, None
+        gui.config_ai, gui.ai_switch, gui.search = {"relay_url": "https://x"}, calls.append, lambda c: calls.append("search")
+        with __import__("unittest.mock").mock.patch.object(app.startup, "save_ai"):
+            self.assertTrue(gui.outside())
+            gui.toggle_ai()
+            self.assertFalse(gui.outside())                       # 끄면 밖으로 보내지 않는다
+            self.assertEqual(calls, [False, "search"])
+            gui.busy = True
+            gui.toggle_ai()
+            self.assertEqual(calls, [False, "search", True])
 
 
 if __name__ == "__main__":

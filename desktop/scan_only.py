@@ -11,6 +11,7 @@ import sys
 import core
 
 APP_DIR = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+OWN = Path(sys.executable).resolve() if getattr(sys, "frozen", False) else APP_DIR
 
 
 def main():
@@ -24,7 +25,7 @@ def main():
         print("켜져 있음:", ", ".join(core.APPS[r] for r in running),
               "→ 직접 닫고 다시 실행해야 로그인·기록을 검사할 수 있어요 (이 프로그램은 닫지 않아요)")
     print()
-    items, problems = core.scan(env, start, APP_DIR)
+    items, problems = core.scan(env, start, OWN)
     print(f"검사만 했어요. 지운 것은 없어요. 흔적 {len(items)}개를 찾았어요.")
     for group, count in Counter(i.group for i in items).most_common():
         print(f"- {group}: {count}개")

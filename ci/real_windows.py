@@ -62,11 +62,12 @@ for name, (exe, rel, data) in PROGRAMS.items():
 
 
 def visit(name, *urls):
-    exe, path, _ = found[name]
+    exe, path, data = found[name]
     subprocess.run(["taskkill", "/F", "/T", "/IM", exe], capture_output=True)     # 미리 떠 있던 것에 넘어가지 않게
     for url in urls:
         try:
             subprocess.run([path, "--headless=new", "--disable-gpu", "--no-first-run", "--no-proxy-server",
+                            f"--user-data-dir={data}",       # 안 정하면 화면 없는 크롬은 임시 폴더를 쓰고 버린다
                             "--host-resolver-rules=MAP * 127.0.0.1", "--virtual-time-budget=1500", "--dump-dom", url],
                            capture_output=True, timeout=60)
         except subprocess.TimeoutExpired:
@@ -74,6 +75,11 @@ def visit(name, *urls):
     time.sleep(2)
     subprocess.run(["taskkill", "/F", "/T", "/IM", exe], capture_output=True)
     time.sleep(1)
+
+
+def saved(name, word):
+    """크롬이 정말 이 방문을 저장했는지. 시험 준비가 안 된 것과 앱이 못 찾은 것을 구분한다."""
+    return any(word in r[0] for r in core._query(found[name][2] / "Default/History", "SELECT url FROM urls"))
 
 
 def to_recycle_bin(path):
@@ -107,7 +113,12 @@ old_trash = down / f"{PREV}_trash.txt"
 old_trash.write_text(PREV, "utf-8")
 to_recycle_bin(old_trash)
 for name in found:
-    visit(name, f"http://www.kakao.com:{port}/login?u={PREV}", f"http://search.example.com:{port}/?q={PREV}")
+    before = f"http://www.kakao.com:{port}/login?u={PREV}", f"http://search.example.com:{port}/?q={PREV}"
+    visit(name, *before)
+    if not saved(name, PREV):                    # 기본 폴더에 저장하지 못하면 같은 모양의 새 폴더에서 시험한다
+        exe, path, _ = found[name]
+        found[name] = exe, path, Path(os.environ["LOCALAPPDATA"]) / "CheckoutTest" / exe[:-4] / "User Data"
+        visit(name, *before)
 time.sleep(2)
 start = time.time()
 time.sleep(2)
@@ -117,6 +128,8 @@ for name in found:
     visit(name, f"http://www.naver.com:{port}/login?u={MINE}", f"http://search.example.com:{port}/?q={MINE}",
           f"http://portal.example.ac.kr:{port}/login?u={MINE}")
 server.shutdown()
+for name in found:
+    check(f"{name}: 시험용 기록이 만들어짐", saved(name, PREV) and saved(name, MINE), str(found[name][2]), strict=name == "크롬")
 resume, homework = down / "이력서_검증.txt", desk / "네트워크_과제_검증.txt"
 resume.write_text(f"이력서 {MINE} 전화 010-3333-4444", "utf-8")
 homework.write_text(f"네트워크 과제 {MINE}", "utf-8")
@@ -134,7 +147,9 @@ target = "git:https://checkout-real-test.invalid"
 subprocess.run(["cmdkey", f"/generic:{target}", "/user:demo", "/pass:x"], capture_output=True)
 
 # ---------------------------------------------------------------- 찾기 → 삭제 → 재검사 (앱과 같은 코드)
-env = core.real_env()
+env = core.real_env()                            # 브라우저 폴더가 방금 처음 생겼을 수 있어 다시 찾는다
+for name, (_, _, data) in found.items():
+    env.browsers = {k: v for k, v in env.browsers.items() if v != data and k != name} | {name: data}
 items, problems = core.scan(env, start)
 ai.judge(items, None)
 check("검사 중 오류 없음", not problems, "; ".join(problems))
@@ -182,7 +197,7 @@ for name, (exe, path, data) in found.items():
     left = where(data, MINE)
     check(f"{name}: 폴더 전체에 내 검색어 없음", not left, ", ".join(left[:6]), strict=False)
     try:
-        code = subprocess.run([path, "--headless=new", "--disable-gpu", "--dump-dom", "about:blank"],
+        code = subprocess.run([path, "--headless=new", "--disable-gpu", f"--user-data-dir={data}", "--dump-dom", "about:blank"],
                               capture_output=True, timeout=60).returncode
     except subprocess.TimeoutExpired:
         code = "시간 초과"

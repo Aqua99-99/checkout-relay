@@ -940,6 +940,9 @@ def _created(st):
 
 def scan_files(folders, start, own_dir=None):
     """돌려주는 값: (항목 목록, 개수 제한에 걸렸는지)"""
+    # exe로 켰으면 그 파일만, 소스로 켰으면 소스 폴더만 뺀다. exe가 다운로드 폴더에 있어도 나머지는 검사해야 한다.
+    own = own_dir if own_dir is not None and own_dir.is_file() else None
+    own_dir = None if own else own_dir
     items, seen = [], set()
     for label, root in folders.items():
         if not root.is_dir():
@@ -956,6 +959,8 @@ def scan_files(folders, start, own_dir=None):
                 continue                      # 우리 프로그램 폴더는 건너뛴다
             for name in names:
                 path = here / name
+                if own and here.resolve() == own.parent and name.lower() in (own.name.lower(), "config.json", "relay.txt"):
+                    continue                  # 우리 프로그램과 설정(내 AI 키가 들어 있다)
                 if name.lower() in SKIP_NAMES or path.suffix.lower() in SKIP_EXT \
                         or name.startswith("~$") or path.is_symlink() or path in seen:
                     continue

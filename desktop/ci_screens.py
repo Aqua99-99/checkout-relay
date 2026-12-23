@@ -29,6 +29,9 @@ def snap(name):
 
 
 gui.waiting("이 PC에 남은 흔적을 찾고 있어요", "찾기만 하고, 지우는 것은 직접 고른 뒤에 해요")
+gui.note = gui.label(gui.wait_box, "", 9, app.SUB)
+gui.note.pack(anchor="w", pady=(gui.px(14), 0))
+gui.tell()
 snap("1-scan")
 gui.env, gui.start = fake_pc.make(Path(tempfile.mkdtemp()) / "pc")
 items, problems = core.scan(gui.env, gui.start)
