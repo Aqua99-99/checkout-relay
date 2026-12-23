@@ -315,6 +315,24 @@ LOGIN_COOKIES = [
 ]
 
 
+# 사이트의 갈래. AI에는 이름 대신 이것만 보낸다
+SITE_KINDS = {"구글": "포털·메일", "네이버": "포털·메일", "마이크로소프트": "포털·메일", "마이크로소프트 365": "업무·학습",
+              "카카오": "메신저", "유튜브": "영상", "넷플릭스": "영상", "틱톡": "영상", "트위치": "영상",
+              "인스타그램": "SNS", "페이스북": "SNS", "X(트위터)": "SNS", "레딧": "SNS",
+              "깃허브": "업무·학습", "노션": "업무·학습", "챗GPT": "AI 도구", "클로드": "AI 도구"}
+
+
+def add_clues(items, visits, start):
+    """로그인이 누구 것인지 판단할 단서를 붙인다. visits = [(호스트, 시각)]. 시각과 횟수만 쓰고 주소는 남기지 않는다."""
+    for i in items:
+        if "site" not in i.data:
+            continue
+        times = [t for host, t in visits if _same_site(host, i.data["domain"])]
+        i.data["clue"] = {"type": SITE_KINDS.get(i.data["site"], "학교"),
+                          "visits_in_my_time": sum(within(t, start) for t in times),
+                          "days_visited_before": len({int(t // 86400) for t in times if t < start})}
+
+
 def _same_site(host, domain):
     host = host.lstrip(".")
     return host == domain or host.endswith("." + domain)
@@ -413,7 +431,8 @@ def _cookie_items(rows, since, until, key, where, base, prefix, unix=None):
             f"지우지 않으면 다음 사람이 비밀번호 없이 내 {site} 계정을 쓸 수 있어요" if mine
             else f"{when(unix(last))}에 생긴 로그인이라 내가 {'일어난 뒤에 생긴' if last > until else '앉기 전부터 있던'} 거예요. "
                  f"{'다른 사람' if last > until else '앞사람'} 것일 수 있어 체크하지 않았어요. 내 것이면 체크하세요",
-            mine, prefix + "cookies", {**base, "domain": domain, "mine": mine, "where": where, "site": site}))
+            mine, prefix + "cookies", {**base, "domain": domain, "mine": mine, "where": where, "site": site,
+                                          "made": unix(last)}))
     # 학교 사이트는 쿠키 이름을 몰라도 따로 보여준다. 포털과 LMS는 성적·개인정보로 이어진다
     school = sorted({".".join(r[0].lstrip(".").split(".")[-3:]) for r in rows
                      if since <= r[2] <= until and _same_site(r[0], "ac.kr")})
@@ -424,7 +443,8 @@ def _cookie_items(rows, since, until, key, where, base, prefix, unix=None):
             f"cookie:{key}:{domain}", "로그인", f"학교 사이트 {domain} ({where})", HIGH,
             f"{when(unix(last))}에 {where}에서 학교 사이트를 쓴 정보가 남아 있어요. "
             "로그아웃하지 않았다면 다음 사람이 내 포털, 성적, 과제 제출함에 들어갈 수 있어요",
-            True, prefix + "cookies", {**base, "domain": domain, "mine": True, "where": where, "site": domain}))
+            True, prefix + "cookies", {**base, "domain": domain, "mine": True, "where": where, "site": domain,
+                                          "made": unix(last)}))
     others = [r for r in rows if since <= r[2] <= until and not any(_same_site(r[0], d) for d in known)]
     if others:
         sites = {r[0].lstrip(".") for r in others}
@@ -447,7 +467,12 @@ def scan_browser(name, root, start):
 
         # 1) 사이트 로그인
         rows = _query(_cookie_db(prof), "SELECT host_key, name, creation_utc FROM cookies")
-        items += _cookie_items(rows, since, until, key, where, base, "")
+        logins = _cookie_items(rows, since, until, key, where, base, "")
+        if logins:
+            add_clues(logins, [(_host(u), from_chrome(t)) for u, t in _query(
+                prof / "History", "SELECT urls.url, visit_time FROM visits JOIN urls ON urls.id=visits.url"
+                                  " WHERE visit_time>?", (since - 60 * 86400 * 1_000_000,))], start)
+        items += logins
 
         # 2) 브라우저 자체에 로그인한 계정
         linked = _browser_accounts(prof)
@@ -702,7 +727,12 @@ def scan_firefox(name, root, start):
         key = f"{name}/{prof.name}"
         base = {"profile": str(prof), "since": since, "until": until}
         rows = _query(prof / "cookies.sqlite", "SELECT host, name, creationTime FROM moz_cookies")
-        items += _cookie_items(rows, since, until, key, where, base, "ff_", lambda v: v / 1_000_000)
+        logins = _cookie_items(rows, since, until, key, where, base, "ff_", lambda v: v / 1_000_000)
+        if logins:
+            add_clues(logins, [(_host(u), t / 1_000_000) for u, t in _query(
+                prof / "places.sqlite", "SELECT moz_places.url, visit_date FROM moz_historyvisits JOIN moz_places"
+                                        " ON moz_places.id=place_id WHERE visit_date>?", (since - 60 * 86400 * 1_000_000,))], start)
+        items += logins
         if (prof / "signedInUser.json").is_file():
             items.append(Item(
                 f"account:{key}", "로그인", f"브라우저 계정 연결 ({where})", ASK,
@@ -831,7 +861,7 @@ def scan_kakao(root, start):
             "지우지 않으면 다음 사람이 카톡을 켰을 때 내 계정이 뜨거나 자동으로 로그인될 수 있어요" if mine
             else f"{when(last)}에 저장된 카톡 정보라 내가 쓴 시간에 생긴 것이 아니에요. "
                  "다른 사람 것일 수 있어 체크하지 않았어요",
-            mine, "kakao_login", {"root": str(root), "mine": mine, "start": start}))
+            mine, "kakao_login", {"root": str(root), "mine": mine, "start": start, "made": last, "clue": {"type": "메신저"}}))
     users = root / "users"
     chats = [d for d in users.iterdir() if d.is_dir() and not d.is_symlink()] if users.is_dir() else []
     recent = [d for d in chats

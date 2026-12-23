@@ -121,15 +121,12 @@ def fold(names, opened, width, measure):
 
 
 def grouped(items):
-    """로그인은 어디에 있는지로 다시 묶는다. [(제목, 항목들)], 제목 = '크롬 로그인 (네이버, 구글, 카카오)'"""
+    """로그인은 어디에 있는지로 다시 묶는다. [(제목, 항목들)]"""
     places = {}
     for i in items:
         places.setdefault(i.data.get("where", ""), []).append(i)
-    out = []
-    for where, rows in sorted(places.items(), key=lambda p: p[0] == ""):
-        sites = [i.data["site"] for i in rows if i.data.get("site")]
-        out.append(((f"{where} 로그인" + (f" ({', '.join(sites)})" if sites else "")) if where else "프로그램 로그인과 인증서", rows))
-    return out
+    return [(f"{where} 로그인" if where else "프로그램 로그인과 인증서", rows)
+            for where, rows in sorted(places.items(), key=lambda p: p[0] == "")]
 
 
 def paint(w, h, shapes):
@@ -794,7 +791,8 @@ class App(tk.Tk):
         """검사하는 동안, 무엇을 밖으로 보내는지 알려준다."""
         if self.note is not None:
             self.note.config(text="파일이 무엇인지 알아보려고 파일 이름과, 개인정보를 가린 내용 일부를\n"
-                             "외부 AI(Google)로 보내요. 가리기가 놓치는 내용이 있을 수 있어요."
+                             "외부 AI(Google)로 보내요. 가리기가 놓치는 내용이 있을 수 있어요.\n"
+                             "로그인은 사이트 이름과 계정을 빼고, 생긴 때와 들어간 횟수만 보내요."
                              if self.outside() else "이번 검사는 이미 AI로 보냈어요. 끈 것은 다음 검사부터 적용돼요."
                              if self.sent else "이 PC 안에서 판단해요. 밖으로 보내지 않아요.")
 
@@ -828,6 +826,9 @@ class App(tk.Tk):
             status = ai.judge(items, self.config_ai if sends else None)
             if not sends:
                 status = "AI 끔: 이 PC 안에서 기본 규칙으로 판단했어요"
+            total, done = ai.judge_logins(items, self.config_ai if sends else None, self.start, self.points.get("로그인", 0))
+            if done:
+                status = status.replace("판단할 파일이 없어요", "판단할 파일은 없어요") + f" · 로그인 {total}개 중 {done}개도 AI가 판단했어요"
             return items, problems, status
         self.work(job, self.results)
 
@@ -1258,7 +1259,8 @@ class App(tk.Tk):
         self.count()
 
     def line_of(self, it):
-        by = f"{'AI' if it.by_ai else '규칙'} 판단 · {it.data['kind']} · " if it.action == "file" else ""
+        verdict = it.data["kind"] if it.action == "file" else it.data.get("owner")
+        by = f"{'AI' if it.by_ai else '규칙'} 판단 · {verdict} · " if verdict else ""
         where = it.data.get("where")        # 위 제목에 '크롬 로그인'이라고 있으므로 줄에서는 뺀다
         title = it.title.removesuffix(f" ({where})") if where else it.title
         return {"key": it.id, "icon": self.checks[bool(it.checked)], "title": title, "sub": by + it.reason,

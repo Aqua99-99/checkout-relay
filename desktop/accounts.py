@@ -132,7 +132,8 @@ def _path_item(key, group, title, paths, start, why, level=HIGH, precheck=True, 
     if mine and not precheck:
         head += "되돌릴 수 없으니 원본이나 백업이 있는지 확인하고 체크하세요. "
     return [Item(key, group, title, level if mine else ASK, head + why, mine and precheck, "acct_paths",
-                 {"paths": [str(p) for p in paths], "exe": exe})]
+                 {"paths": [str(p) for p in paths], "exe": exe, "made": made,
+                  **({"clue": {"type": "프로그램"}} if key.startswith("app:") else {})})]
 
 
 # ---------------------------------------------------------------- 탐색

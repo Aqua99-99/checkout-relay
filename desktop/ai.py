@@ -99,6 +99,106 @@ def apply(item, kind, advice, reason, by_ai):
     d["kind"] = kind
 
 
+LOGIN_PROMPT = """너는 학교 공용 PC를 떠나는 학생을 돕는다. 이 PC에 남은 로그인 목록을 보고, 지금 떠나는 학생 것인지
+앞이나 뒤에 쓴 다른 사람 것인지 판단한다. 사이트 이름과 계정은 주지 않는다. 단서는 시각과 횟수뿐이다.
+
+칸의 뜻:
+- type: 사이트나 프로그램의 갈래
+- made: 로그인이 생긴 때. "내 시간 안"이거나, 학생이 쓰기 시작한 때보다 얼마나 앞인지
+- before_windows_login: 윈도우 로그인보다 먼저 생겼는지. true면 앞사람 것일 수 있다
+- visits_in_my_time: 학생이 쓴 시간에 이 사이트에 들어간 횟수. null이면 모름
+- days_visited_before: 그전에 이 사이트를 쓴 날의 수. 여러 날이면 한 사람이 계속 써 온 PC일 수 있다
+- made_together: 10분 안에 함께 생긴 다른 로그인 수. 많으면 한 사람이 한꺼번에 로그인했을 수 있다
+
+owner: 내 것 같음, 다른 사람 것 같음, 모르겠음. 단서가 약하거나 서로 어긋나면 모르겠음.
+이유: 학생에게 말하듯 한국어 존댓말로 40~70자. 어떤 단서로 그렇게 봤는지 구체적으로 쓴다. 목록끼리 견주어 본다.
+  예) "앉기 전에 생겼지만, 쓰는 동안 5번이나 들어가셨어요. 내 계정인지 화면에서 확인해보세요"
+  예) "12일 전에 생겼고 이번에는 한 번도 안 들어가셨어요. 앞사람이 두고 간 것 같아요"
+  사이트 이름을 지어내지 말고, 칸 이름이나 영어를 그대로 쓰지 않는다.
+
+JSON만 답한다: {"logins":[{"n":0,"owner":"모르겠음","reason":"..."}]}"""
+OWNERS = ("내 것 같음", "다른 사람 것 같음", "모르겠음")
+LOGIN_BATCH = 40
+
+
+def ago(seconds):
+    if seconds < 3600:
+        return f"{max(1, round(seconds / 60))}분 앞"
+    return f"{round(seconds / 3600)}시간 앞" if seconds < 2 * 86400 else f"{round(seconds / 86400)}일 앞"
+
+
+def login_payload(logins, start, windows_login=0):
+    """AI에 보내는 전부. 사이트 이름, 주소, 아이디, 정확한 시각은 넣지 않는다."""
+    out = []
+    for n, i in enumerate(logins):
+        made, clue = i.data["made"], i.data["clue"]
+        until = getattr(start, "until", float("inf"))
+        out.append({"n": n, "type": clue["type"],
+                    "made": "내 시간 안" if start <= made <= until else "내 시간 뒤" if made > until else ago(start - made),
+                    "before_windows_login": bool(windows_login and made < windows_login - 60),
+                    "visits_in_my_time": clue.get("visits_in_my_time"), "days_visited_before": clue.get("days_visited_before"),
+                    "made_together": sum(abs(made - x.data["made"]) < 600 for x in logins) - 1})
+    return out
+
+
+def rule_owner(clue):
+    """AI 없이 단서만으로. (누구 것, 이유)"""
+    visits = clue["visits_in_my_time"]
+    if clue["made"] == "내 시간 안":
+        if clue["before_windows_login"]:
+            return "모르겠음", "PC를 켠 뒤 윈도우에 로그인하기 전에 생겼어요. 앞사람 것일 수 있으니 확인하세요"
+        return "내 것 같음", "내가 쓴 시간에 생긴 로그인이에요"
+    if visits:
+        return "모르겠음", f"내가 쓴 시간에 {visits}번 들어갔어요. 내 계정인지 화면에서 확인해보세요"
+    if visits == 0:
+        return "다른 사람 것 같음", "내가 쓴 시간에는 한 번도 들어가지 않았어요"
+    return "모르겠음", "언제 썼는지 알 단서가 부족해요"
+
+
+def apply_owner(item, owner, reason, by_ai):
+    """누구 것 같은지와 이유만 붙인다. 체크와 위험 표시는 바꾸지 않는다. 지울지는 사람이 정한다."""
+    fact = item.data.setdefault("fact", item.reason)
+    if not item.checked:                    # 규칙이 붙인 긴 안내 대신, 언제 생겼는지(첫 문장)만 남긴다
+        fact = fact.split("이라 내가")[0] + "이에요" if "이라 내가" in fact else fact.split(". ")[0]
+    same = item.checked and not by_ai and owner == OWNERS[0]        # 이미 "내가 로그인한 것"이라고 쓰여 있다
+    item.reason = fact if same else f"{fact}. {reason}"
+    item.data["owner"] = owner
+    item.by_ai = by_ai
+
+
+def judge_logins(items, config, start, windows_login=0):
+    """돌려주는 값: (로그인 수, AI가 판단한 수)"""
+    logins = [i for i in items if i.group == "로그인" and "clue" in i.data and i.data.get("made")]
+    clues = login_payload(logins, start, windows_login)
+    for i, c in zip(logins, clues):
+        apply_owner(i, *rule_owner(c), by_ai=False)
+    done = 0
+    for at in range(0, len(logins), LOGIN_BATCH) if config else ():
+        part = [{**c, "n": n} for n, c in enumerate(clues[at:at + LOGIN_BATCH])]
+        try:
+            answers = parse_logins(send(config, "logins", LOGIN_PROMPT, part), len(part))
+        except Exception:                   # 연결 실패, 한도 초과, 이상한 답: 단서만으로 본 판단을 그대로 둔다
+            continue
+        for n, answer in answers.items():
+            apply_owner(logins[at + n], *answer, by_ai=True)
+            done += 1
+    return len(logins), done
+
+
+def tidy(reason):
+    """화면에 그대로 나가는 글이다. 제어 문자를 빼고, AI가 개인정보를 되풀이했으면 가린다."""
+    return find_pii("".join(ch for ch in " ".join(reason.split()) if ch.isprintable()))[1][:110]
+
+
+def parse_logins(text, count):
+    rows, out = json.loads(text[text.index("{"):text.rindex("}") + 1])["logins"], {}
+    for r in rows if isinstance(rows, list) else []:
+        if isinstance(r, dict) and type(r.get("n")) is int and 0 <= r["n"] < count and r["n"] not in out \
+                and r.get("owner") in OWNERS and isinstance(r.get("reason"), str) and r["reason"].strip():
+            out[r["n"]] = r["owner"], tidy(r["reason"])
+    return out
+
+
 def payload(files):
     """AI에 보내는 전부. 경로는 빼고, 파일 이름과 내용은 개인정보를 가린 것만 보낸다."""
     return [{"n": i, "name": mask_name(f.title), "folder": f.data["folder"],
@@ -107,28 +207,26 @@ def payload(files):
             for i, f in enumerate(files)]
 
 
-def ask_relay(config, files):
-    """중계 서버에는 가린 파일 목록만 보낸다. 키, 프롬프트, 모델은 서버에 있다."""
-    req = urllib.request.Request(config["relay_url"],
-                                 json.dumps({"files": payload(files)}, ensure_ascii=False).encode(),
-                                 {"Content-Type": "application/json", "User-Agent": "CheckoutButton/5"})
-    with urllib.request.urlopen(req, timeout=config.get("timeout", 40)) as res:
-        return parse(res.read(200_000).decode("utf-8"), len(files))
-
-
-def ask_ai(config, files):
+def send(config, name, prompt, rows):
+    """AI에 목록을 보내고 답 글을 받는다. 중계 서버에는 목록만 보낸다. 키, 프롬프트, 모델은 서버에 있다."""
     if config.get("relay_url"):
-        return ask_relay(config, files)
+        req = urllib.request.Request(config["relay_url"], json.dumps({name: rows}, ensure_ascii=False).encode(),
+                                     {"Content-Type": "application/json", "User-Agent": "CheckoutButton/5"})
+        with urllib.request.urlopen(req, timeout=config.get("timeout", 40)) as res:
+            return res.read(200_000).decode("utf-8")
     body = {"model": config["model"],
-            "messages": [{"role": "system", "content": PROMPT},
-                         {"role": "user", "content": json.dumps(payload(files), ensure_ascii=False)}]}
+            "messages": [{"role": "system", "content": prompt},
+                         {"role": "user", "content": json.dumps(rows, ensure_ascii=False)}]}
     req = urllib.request.Request(
         config["base_url"].rstrip("/") + "/chat/completions",
         json.dumps(body).encode(),
         {"Content-Type": "application/json", "Authorization": "Bearer " + config["api_key"]})
     with urllib.request.urlopen(req, timeout=config.get("timeout", 25)) as res:
-        text = json.load(res)["choices"][0]["message"]["content"]
-    return parse(text, len(files))
+        return json.load(res)["choices"][0]["message"]["content"]
+
+
+def ask_ai(config, files):
+    return parse(send(config, "files", PROMPT, payload(files)), len(files))
 
 
 def parse(text, count):
@@ -144,9 +242,7 @@ def parse(text, count):
         kind, advice = kind.strip(), advice.strip()
         if kind not in KINDS or advice not in ADVICE:
             continue
-        # 화면에 그대로 나가는 글이다. 제어 문자를 빼고, AI가 개인정보를 되풀이했으면 가린다
-        reason = "".join(ch for ch in " ".join(reason.split()) if ch.isprintable())
-        verdict = (kind, advice, find_pii(reason)[1][:110])
+        verdict = (kind, advice, tidy(reason))
         if r["n"] in out and out[r["n"]][:2] != verdict[:2]:
             clash.add(r["n"])               # 같은 파일에 서로 다른 답: 믿지 않고 기본 규칙에 맡긴다
         out[r["n"]] = verdict
