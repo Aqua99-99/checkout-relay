@@ -4,6 +4,7 @@
 """
 import ctypes
 import json
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -27,10 +28,36 @@ RESUME = "자기소개서\n저는 어릴 때부터 컴퓨터에 관심이 많았
 REPORT = "정보보호개론 기말 보고서\n주제: 공용 PC의 개인정보 노출과 대응 방안\n1. 서론\n2. 노출 사례\n3. 대응 방안\n4. 결론\n참고문헌"
 
 env, began = fake_pc.make(ROOT)
-doc = env.folders["다운로드"] / "문서1.docx"
+for folder in env.folders.values():             # 가짜 PC의 파일을 영상에 쓸 것으로 바꾼다
+    for old in folder.iterdir():
+        old.unlink()
+down = env.folders["다운로드"]
+doc = down / "문서1.docx"
 fake_pc._docx(doc, RESUME)
-fake_pc._docx(env.folders["다운로드"] / "최종_진짜최종.docx", "정보보호개론 기말 보고서\n주제: 랜섬웨어 대응 절차\n1. 서론\n2. 본론\n3. 결론\n참고문헌")
-(env.folders["문서"] / "lecture05.txt").write_text("5강. 대칭키 암호와 공개키 암호\nAES, RSA의 차이\n다음 주 퀴즈 범위: 4~5강", "utf-8")
+fake_pc._docx(down / "이력서_홍길동.docx", "이력서\n이름: 홍길동\n전화 010-0000-0000\n주소 대구시 남구 가짜로 12\nhong@example.com")
+fake_pc._docx(down / "다운로드.docx", "진료 확인서\n위 환자는 2026년 12월 1일부터 3일간 급성 장염으로 통원 치료를 받았음을 확인합니다.\n가짜내과의원")
+(down / "ㅇㅇ.txt").write_text("오늘 또 싸웠다. 내가 먼저 사과해야 하나 모르겠다. 요즘은 학교 가는 것도 싫고 아무하고도 말하기 싫다.", "utf-8")
+(down / "asdf.txt").write_text("실험 3. 옴의 법칙\n측정값: 1V 0.10A, 2V 0.21A, 3V 0.29A\n고찰: 저항값이 이론값보다 3% 크게 나온 이유는 접촉 저항 때문으로 보인다.", "utf-8")
+
+
+def visited(env, began):
+    """로그인을 판단할 단서가 되도록 가짜 방문 기록을 넣는다: 내 시간에 들어간 사이트와 앞사람이 다니던 사이트"""
+    now = time.time()
+    con = sqlite3.connect(env.browsers["크롬"] / "Default/History")
+    n = 200
+    for site, mine, days in (("mail.google.com", 6, 0), ("mail.naver.com", 4, 0), ("lms.example.ac.kr", 9, 0),
+                             ("www.instagram.com", 0, 5)):
+        n += 1
+        con.execute("INSERT INTO urls VALUES(?,?)", (n, f"https://{site}/"))
+        for k in range(mine):
+            con.execute("INSERT INTO visits VALUES(?,?,?)", (n * 100 + k, n, core.to_chrome(now - 500 + 60 * k % 480)))
+        for k in range(days):
+            con.execute("INSERT INTO visits VALUES(?,?,?)", (n * 100 + 50 + k, n, core.to_chrome(began - 86400 * (k + 1))))
+    con.commit()
+    con.close()
+
+
+visited(env, began)
 
 
 def inside(value):
@@ -70,7 +97,7 @@ core.start_points = lambda: {"켬": began, "로그인": began}
 core.running_apps = lambda *a: []
 core.close_apps = lambda *a: []
 startup.prepare = lambda *a: False
-startup.ai_wanted = lambda *a: True
+startup.ai_wanted = lambda *a: False           # 규칙만 쓴 결과를 먼저 보여준다
 startup.save_ai = lambda *a: None
 startup.is_on = lambda *a: True
 update.possible = lambda *a: False
@@ -143,35 +170,46 @@ def say_yes():
         time.sleep(.1)
 
 
-def row(kind):
-    """파일만 모아 보고 문서1 줄의 자리를 적는다"""
+def rows(name):
+    """파일만 모아 보고 줄마다 자리와 판단을 적는다"""
     gui.filter("kind_", "파일")
-    gui.update_idletasks()
-    item = next(i for i in gui.items if i.title == "문서1.docx")
-    gui.sheet.see(item.id)
     gui.update()
-    line, c = gui.sheet.rows[item.id], gui.sheet.c
-    y = c.winfo_rooty() - c.canvasy(0)
-    mark(kind, (c.winfo_rootx(), y + line["top"], c.winfo_rootx() + c.winfo_width(), y + line["bottom"]),
-         kind=item.data["kind"], reason=item.reason, by_ai=item.by_ai)
+    mark(name)
+    c = gui.sheet.c
+    for item in (i for i in gui.items if i.group == "파일"):
+        line, y = gui.sheet.rows[item.id], c.winfo_rooty() - c.canvasy(0)
+        mark(name + ":" + item.title, (c.winfo_rootx(), y + line["top"], c.winfo_rootx() + c.winfo_width(), y + line["bottom"]),
+             kind=item.data["kind"], level=item.level, by_ai=item.by_ai, pick=item.data.get("ai_pick"), reason=item.reason)
 
 
 def play():
-    mark("검사")
+    mark("검사1")
     yield lambda: gui.shots == 1
-    mark("목록", status=gui.found[2])
-    yield 3
-    row("처음")
+    rows("규칙")
     yield 5
-    fake_pc._docx(doc, REPORT)
-    mark("바꿈")
-    gui.search([])
+    mark("검사2")
+    gui.toggle_ai()
     yield lambda: gui.shots == 2
-    row("나중")
+    rows("AI")
+    yield 6
+    fake_pc._docx(doc, REPORT)
+    mark("검사3")
+    gui.search([])
+    yield lambda: gui.shots == 3
+    rows("바꿈")
     yield 5
-    gui.filter("kind_", "")
+    gui.filter("kind_", "로그인")
     gui.update()
-    mark("고르기", of(gui.go), status=gui.found[2])
+    mark("로그인", status=gui.found[2])
+    for item in (i for i in gui.items if i.data.get("owner")):
+        mark("로그인:" + item.title, owner=item.data["owner"], reason=item.reason)
+    yield 5
+    rows("고르기 전")
+    yield 1.5
+    gui.take_picks()
+    gui.shots -= 1
+    rows("고른 뒤")
+    mark("단추", of(gui.go))
     yield 3
     threading.Thread(target=say_yes, daemon=True).start()
     mark("확인")
@@ -229,4 +267,4 @@ for f in OUT.glob("*.jpg"):
     f.unlink()
 print("다 찍었어요.", len(times), "장")
 for m in marks:
-    print(round(m["t"], 1), m["name"], m.get("kind", ""), m.get("status", ""))
+    print(round(m["t"], 1), m["name"], m.get("kind", ""), m.get("level", ""), m.get("owner", ""), m.get("pick") or "", m.get("status", ""))

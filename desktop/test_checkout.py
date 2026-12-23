@@ -404,6 +404,34 @@ class CheckoutTest(unittest.TestCase):
         ai.apply(setup, "설치파일", "삭제", "다시 받을 수 있어요", by_ai=True)
         self.assertTrue(setup.checked)
 
+    def test_ai_pick_is_only_shown_and_person_chooses(self):
+        """AI가 내용으로 알아본 개인서류는 표시만 하고, 사람이 단추를 눌러야 체크된다. 과제와 앞사람 파일은 들어가지 않는다."""
+        slip = self.file_item("다운로드.docx")
+        ai.apply(slip, "개인서류", "삭제", "진료 확인서로 보여요", by_ai=True)
+        self.assertTrue(slip.data["ai_pick"])
+        self.assertFalse(slip.checked)
+        self.assertEqual(slip.level, core.ASK)
+        homework = self.file_item("운영체제_과제.docx")               # 속은 AI가 과제를 개인서류라고 해도
+        ai.apply(homework, "개인서류", "삭제", "지우세요", by_ai=True)
+        other = self.file_item("report2.docx")
+        ai.apply(other, "과제", "삭제", "지우세요", by_ai=True)
+        unread = self.file_item("성적.pdf", readable=False)
+        ai.apply(unread, "개인서류", "삭제", "지우세요", by_ai=True)
+        for item in (homework, other, unread):
+            self.assertFalse(item.data["ai_pick"], item.title)
+        app = self.load_app()
+        gui = app.App.__new__(app.App)
+        gui.items, gui.found, gui.results = [slip, homework, other, unread], None, lambda found: None
+        gui.take_picks()
+        self.assertEqual([i.checked for i in gui.items], [True, False, False, False])
+        ai.apply(slip, *ai.rule_judge(slip), by_ai=False)          # 다시 판단하면 표시도 새로 정한다
+        self.assertFalse(slip.data["ai_pick"])
+
+    def test_homework_is_never_marked_keep(self):
+        memo = self.file_item("역할.txt")
+        ai.apply(memo, "과제", "유지", "역할 분담 메모예요", by_ai=True)
+        self.assertEqual(memo.level, core.ASK)
+
     def test_fooled_ai_cannot_mark_unread_or_personal_as_keep(self):
         photo = self.file_item("증명사진.jpg", readable=False)
         ai.apply(photo, "수업자료", "유지", "공용 자료예요", by_ai=True)

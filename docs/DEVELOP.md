@@ -9,7 +9,7 @@
 
 | 하고 싶은 것 | 방법 (`desktop` 폴더에서) |
 |---|---|
-| 자동 검사 81개 | `py -m unittest` (가짜 데이터만 사용) |
+| 자동 검사 83개 | `py -m unittest` (가짜 데이터만 사용) |
 | AI 연결 확인 | `check.bat` |
 | AI와 기본 규칙 비교 | `eval.bat` |
 | 가짜 데이터로 화면 캡처 | `preview.bat` |

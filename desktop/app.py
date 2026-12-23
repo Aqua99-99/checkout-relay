@@ -1350,6 +1350,9 @@ class App(tk.Tk):
                           lambda: self.set_start(self.points["로그인"])))
         elif "깨움" in self.points and self.start < self.points["깨움"] - 1:
             lines.append(("켜져 있던 PC를 깨워서 쓰기 시작했다면 왼쪽에서 '절전 해제'를 고르세요", "", None))
+        picks = [i for i in self.items if i.data.get("ai_pick") and not i.checked]
+        if picks:
+            lines.insert(0, (f"AI가 내용을 읽어 보고 개인 서류 {len(picks)}개를 더 지우라고 추천해요", f"{len(picks)}개 고르기", self.take_picks))
         if core.until_of(self.start) < core.FOREVER:
             lines.append(("클립보드나 실행 기록은 시각이 안 남아서 시간과 상관없이 보여요. 체크를 확인해주세요", "", None))
         if problems:
@@ -1367,6 +1370,12 @@ class App(tk.Tk):
             word.pack(side="left", fill="x", expand=True, padx=(self.px(8), self.px(4)))
             word.bind("<Configure>", lambda e, word=word: word.config(wraplength=max(self.px(200), e.width - self.px(4))))
         self.round_off(card)
+
+    def take_picks(self):
+        """AI가 추천한 개인 서류를 체크한다. 사람이 단추를 눌렀을 때만 부르고, 지우기 전에 이름을 한 번 더 보여준다."""
+        for i in self.items:
+            i.checked = i.checked or bool(i.data.get("ai_pick"))
+        self.results(self.found)
 
     def refuse_auto(self):
         self.first = False
@@ -1403,7 +1412,7 @@ class App(tk.Tk):
         self.lines = {it.id: it for it in self.shown}
         order, sections = [core.HIGH, core.MID, core.ASK, core.KEEP], []
         for group, name in GROUPS[1:]:
-            rows = sorted((i for i in self.shown if i.group == group), key=lambda i: order.index(i.level))
+            rows = sorted((i for i in self.shown if i.group == group), key=lambda i: (order.index(i.level), not i.data.get("ai_pick")))
             if group == "로그인":
                 sections += [(title, [self.line_of(i) for i in some]) for title, some in grouped(rows)]
             elif rows:
@@ -1421,7 +1430,7 @@ class App(tk.Tk):
         title = it.title.removesuffix(f" ({where})") if where else it.title
         return {"key": it.id, "icon": self.checks[bool(it.checked)], "title": title, "sub": by + it.reason,
                 "names": it.data.get("names"),
-                "right": it.level, "tone": TONES[it.level]}
+                "right": "AI 추천" if it.data.get("ai_pick") else it.level, "tone": RED if it.data.get("ai_pick") else TONES[it.level]}
 
     def select(self, on):
         """지금 보이는 항목만 한꺼번에 체크하거나 푼다."""

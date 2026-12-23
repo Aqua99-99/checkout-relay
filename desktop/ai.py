@@ -25,9 +25,11 @@ PROMPT = """너는 학교 공용 PC를 떠나는 학생을 돕는다. 학생이 
 파일마다 종류와 추천을 정한다.
 
 종류: 과제, 개인서류, 수업자료, 설치파일, 사진, 기타
+- 개인서류: 한 사람의 생활이 드러나는 글. 이력서, 자기소개서, 계약서, 진료 기록, 일기와 고민, 가계부, 여행 예약 등
+- 과제: 학생이 수업 때문에 직접 쓰거나 만든 것. 수업자료: 나눠 준 강의 내용과 안내
 추천:
-- 삭제: 다음 사람이 보면 곤란하고, 지워도 다시 구할 수 있는 것
-- 확인: 학생이 직접 만든 것처럼 지우면 되돌리기 어려운 것. 애매하면 확인
+- 삭제: 다음 사람이 보면 곤란한 것. 개인서류는 삭제로 추천하고, 하나뿐일 수 있으면 이유에 옮긴 뒤 지우라고 쓴다
+- 확인: 과제처럼 학생이 공들여 만들어 지우면 되돌리기 어려운 것. 애매하면 확인
 - 유지: 개인정보가 없고 공용으로 남아도 되는 것
 이유: 학생에게 말하듯 한국어 존댓말로 40~70자. 이 파일이 무엇으로 보이는지와 그렇게 추천하는 까닭을 함께 쓴다.
   예) "연락처와 주소가 적힌 이력서로 보여요. 다음 사람이 열어볼 수 있으니 지우는 걸 추천해요"
@@ -76,9 +78,11 @@ def apply(item, kind, advice, reason, by_ai):
        다시 받을 수 있는 설치 파일이거나, 기본 규칙도 삭제로 봤을 때. AI의 말만으로는 체크하지 않는다.
      - 기본 규칙이 과제로 본 파일은 AI가 종류를 바꿔 말해도 미리 체크하지 않는다.
      - 개인서류이거나, 내용을 읽지 못한 파일은 AI가 '유지'라 해도 '확인'으로 둔다.
+     - 근거가 없어 체크하지 않은 개인서류는 'AI 추천'으로 표시만 한다. 고르는 것은 사람이다.
     """
     d = item.data
     ext = Path(d.get("path", "")).suffix.lower()
+    wanted, first_kind = by_ai and advice == "삭제" and kind == "개인서류", d.get("kind")
     if by_ai:
         rule_kind, rule_checked = d.get("kind"), item.checked     # 먼저 적용해 둔 기본 규칙의 판단
         grounded = bool(SENSITIVE & set(d["pii"])) or ext in INSTALLERS or rule_checked
@@ -87,12 +91,13 @@ def apply(item, kind, advice, reason, by_ai):
         if advice == "유지" and (rule_kind == "개인서류"
                                 or (not d.get("readable", True) and ext not in INSTALLERS)):
             advice = "확인"
-    if advice == "유지" and (d["pii"] or kind == "개인서류"):
-        advice = "확인"                       # 개인정보가 있거나 개인서류인 파일을 '유지'로 두지 않는다
+    if advice == "유지" and (d["pii"] or kind in ("개인서류", "과제")):
+        advice = "확인"                       # 개인정보가 있거나, 개인서류나 과제인 파일을 '유지'로 두지 않는다
     if advice == "삭제" and (kind == "과제" or not d["new"]):
         advice = "확인"                       # 과제와 원래 있던 파일은 미리 체크하지 않는다
     item.level = {"삭제": HIGH if d["pii"] else MID, "확인": ASK, "유지": KEEP}[advice]
     item.checked = advice == "삭제"
+    d["ai_pick"] = bool(wanted and not item.checked and first_kind != "과제" and d["new"] and d.get("readable", True))
     # 언제 어디에 생긴 파일인지(코드가 아는 사실)를 앞에, 판단 이유를 뒤에 붙인다
     item.reason = f"{d['context']}. {reason}" if d.get("context") else reason
     item.by_ai = by_ai
