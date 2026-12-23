@@ -283,7 +283,7 @@ def relay_config(url):
     ok = url.startswith("https://") or _this_pc(url)
     if not ok or not url.isascii() or len(url.split()) != 1:
         return None
-    return {"relay_url": url, "model": "중계 서버", "timeout": 40}
+    return {"relay_url": url, "model": "중계 서버", "timeout": 50}
 
 
 def load_key(folder):

@@ -11,9 +11,9 @@ MESSAGE = "아직 정리하지 않았어요. 로그인과 파일이 이 PC에 �
 _kept = []                                  # 윈도우가 계속 부르는 함수라 없어지지 않게 붙들어 둔다
 
 
-def watch(window, unsaved, cancelled):
+def watch(window, unsaved, cancelled, other=lambda message, data: None):
     """window(창 번호)에 붙는다. unsaved()가 참이면 종료를 알리고, 사용자가 종료를 취소하면 cancelled()를 부른다.
-    두 함수는 윈도우가 부르는 중에 실행되므로 화면을 직접 건드리면 안 된다. 붙었으면 True."""
+    other에는 그 밖의 신호(트레이 아이콘 등)를 넘긴다. 이 함수들은 윈도우가 부르는 중에 실행되므로 화면을 직접 건드리면 안 된다. 붙었으면 True."""
     if sys.platform != "win32" or not window:
         return False
     import ctypes
@@ -41,6 +41,7 @@ def watch(window, unsaved, cancelled):
                 user.ShutdownBlockReasonDestroy(hwnd)
                 if not w:                   # 종료가 취소됐다
                     cancelled()
+            other(message, l)
             if message == GONE:
                 detach(hwnd, call, 1)
         except Exception:

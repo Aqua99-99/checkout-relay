@@ -674,7 +674,7 @@ class CheckoutTest(unittest.TestCase):
             threading.Thread(target=s.serve_forever, daemon=True).start()
             self.addCleanup(s.server_close)
             self.addCleanup(s.shutdown)
-        relay.UPSTREAM = f"http://127.0.0.1:{servers[0].server_port}/"
+        relay.UPSTREAM = relay.BAZE = f"http://127.0.0.1:{servers[0].server_port}/"
         env = mock.patch.dict(os.environ, {"GEMINI_API_KEY": key})
         env.start()
         self.addCleanup(env.stop)
@@ -694,6 +694,14 @@ class CheckoutTest(unittest.TestCase):
         sent = json.dumps(body, ensure_ascii=False)
         for raw in ("010-0000-0000", "hong@example.com", str(self.root)):
             self.assertNotIn(raw, sent)
+
+    def test_relay_picks_service_by_key(self):
+        relay, config, seen = self.start_relay(key="baze_TEST")
+        relay.UPSTREAM, baze = "http://127.0.0.1:9/", relay.BAZE    # 구글로 보내면 실패한다
+        self.assertTrue(any(i.by_ai for i in self.scan(config).values() if i.action == "file"))
+        self.assertEqual((seen[0][0], seen[0][1]["model"]), ("Bearer baze_TEST", "gpt-6-luna"))
+        self.assertEqual(seen[0][1]["reasoning_effort"], "low")
+        self.assertEqual((relay.upstream("baze_TEST"), relay.upstream("AIza-TEST")), (baze, relay.UPSTREAM))
 
     def test_relay_rejects_misuse_and_hides_key(self):
         import urllib.error
@@ -715,6 +723,7 @@ class CheckoutTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertNotIn("SERVER-ONLY-KEY", text)
         self.assertEqual(seen[0][1]["model"], relay.MODEL)
+        self.assertNotIn("reasoning_effort", seen[0][1])
         self.assertEqual(len(json.loads(seen[0][1]["messages"][1]["content"])[0]["text"]), 300)
         relay.PER_MINUTE = 1
         self.assertEqual(post(json.dumps({"files": [good]}).encode())[0], 429)
@@ -1141,6 +1150,23 @@ class CheckoutTest(unittest.TestCase):
                     self.assertEqual(ask(gui.watched, app.power.QUERY, 0, app.power.CRITICAL), 1)      # 강제 종료는 안 붙잡는다
                     gui.cleaned_at = app.time.time()
                     self.assertEqual(ask(gui.watched, app.power.QUERY, 0, 0), 1)        # 정리했으면 바로 꺼진다
+                    print("트레이 아이콘:", gui.tray.shown)
+                    with mock.patch.object(app.startup, "first_close", return_value=False):
+                        gui.closing()                             # X: 창은 숨고 종료 알림은 살아 있어야 한다
+                    gui.update()
+                    self.assertEqual(gui.state(), "withdrawn" if gui.tray.shown else "iconic")
+                    seen = ctypes.WinDLL("user32").IsWindowVisible
+                    seen.argtypes = [wintypes.HWND]
+                    self.assertTrue(seen(gui.watched))            # 보이는 창이 있어야 윈도우가 기다려 준다
+                    gui.cleaned_at = 0.0
+                    self.assertEqual(ask(gui.watched, app.power.QUERY, 0, 0), 0)
+                    ask(gui.watched, app.power.END, 0, 0)
+                    gui.back = False
+                    ask(gui.watched, app.tray.CLICK, 0, app.tray.LEFT)                  # 아이콘을 누르면 다시 나온다
+                    self.assertEqual(gui.asked, "열기")
+                    gui.open()
+                    gui.update()
+                    self.assertEqual(gui.state(), "normal")
                     self.assertEqual(errors, [])
             finally:
                 gui.destroy()
@@ -1556,20 +1582,23 @@ class CheckoutTest(unittest.TestCase):
         gui.cleaned_at -= 700                                     # 정리하고 한참 더 썼을 수 있다
         self.assertTrue(gui.unsaved())
         did = []
-        gui.destroy, gui.rest, gui.iconify = (lambda: did.append("끔")), (lambda: did.append("기다림")), lambda: did.append("뒤에서 계속")
+        gui.destroy, gui.rest, gui.hide = (lambda: did.append("끔")), (lambda: did.append("기다림")), lambda: did.append("뒤에서 계속")
         where = {"now": "normal"}
-        gui.state = lambda: where["now"]
-        gui.busy = True
-        gui.closing()                                             # 검사나 정리 중이면 멈추지 않고 숨기만 한다
-        gui.busy = False
-        with mock.patch.object(app.startup, "first_close", side_effect=[True, False]):
+        gui.state, gui.tray = lambda: where["now"], mock.Mock(shown=True)
+        # 윈도우의 진짜 기록을 읽거나 쓰지 않게, 모두 가짜로 바꾼 채 닫아 본다
+        with mock.patch.object(app.startup, "first_close", side_effect=[True, False, False, False]):
+            gui.busy = True
+            gui.closing()                                         # 검사나 정리 중이면 멈추지 않고 숨기만 한다
+            gui.busy = False
             gui.closing()
             gui.closing()
-        self.assertEqual(did, ["뒤에서 계속", "기다림", "기다림"])
+            where["now"] = "iconic"
+            gui.closing()                                         # 최소화된 것을 닫아도 트레이로 간다
+        self.assertEqual(did, ["뒤에서 계속", "기다림", "기다림", "기다림"])
         self.assertEqual(app.messagebox.showinfo.call_count, 1)   # 처음 한 번만 설명한다
-        where["now"] = "iconic"
+        gui.tray.shown = False
         gui.closing()
-        self.assertEqual(did[3:], ["끔"])                          # 들어가 있는 것을 또 닫으면 정말 끈다
+        self.assertEqual(did[4:], ["끔"])                          # 트레이를 못 쓰면 작업 표시줄에서 끌 수 있어야 한다
         self.assertFalse(app.power.watch(0, None, None))
         self.assertLess(len(app.power.MESSAGE), 256)              # 윈도우가 받는 길이
 
@@ -1604,6 +1633,30 @@ class CheckoutTest(unittest.TestCase):
         gui.news.put({"build": 10})
         gui.hear_update()
         self.assertEqual(did[2:], ["알림", "저절로 설치"])
+
+
+    def test_tray_signals(self):
+        from unittest import mock
+        app = self.load_app()
+        gui = app.App.__new__(app.App)
+        gui.asked, gui.tray, did = "", mock.Mock(shown=True, reborn=0xC123), []
+        gui.heard(app.tray.CLICK, 0x0200)                         # 아이콘 위로 마우스만 지나감
+        self.assertEqual(gui.asked, "")
+        for message, data, want in ((app.tray.CLICK, app.tray.LEFT, "열기"), (app.tray.CLICK, app.tray.RIGHT, "메뉴"),
+                                    (app.tray.SHOW, 0, "열기")):
+            gui.heard(message, data)
+            self.assertEqual(gui.asked, want)
+        gui.heard(0xC123, 0)
+        self.assertFalse(gui.tray.shown)                          # 탐색기가 다시 켜지면 아이콘을 다시 만든다
+        gui.withdraw, gui.iconify = lambda: did.append("트레이"), lambda: did.append("작업 표시줄")
+        gui.tray.add.return_value = True
+        gui.hide()
+        gui.tray.add.return_value = False
+        gui.hide()                                                # 아이콘이 없는데 숨으면 다시 열 수 없다
+        gui.tray = None
+        gui.hide()
+        self.assertEqual(did, ["트레이", "작업 표시줄", "작업 표시줄"])
+        self.assertTrue(app.tray.only_one())
 
 
 if __name__ == "__main__":

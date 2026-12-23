@@ -19,6 +19,7 @@ import core
 import logo
 import power
 import startup
+import tray
 import update
 
 BG, CARD, INK, SUB, LINE = "#F2F2F7", "#FFFFFF", "#1C1C1E", "#636366", "#E3E3E8"
@@ -476,6 +477,7 @@ class App(tk.Tk):
         self.sheet = None
         self.cleaned_at = time.time() if "--cleaned" in sys.argv else 0.0      # 마지막으로 정리를 마쳤거나, 지울 것이 없다고 확인한 때
         self.back, self.watched = False, 0  # 종료를 취소하고 돌아왔는지, 종료 알림을 붙인 창
+        self.helper, self.tray, self.asked = None, None, ""      # 신호를 받는 창, 트레이 아이콘, 트레이에서 고른 것
         self.first = startup.prepare()      # 처음 켜서 방금 자동 실행을 등록했는지
         self.ai_switch = self.auto_switch = lambda on: None
         self.protocol("WM_DELETE_WINDOW", self.closing)
@@ -488,7 +490,7 @@ class App(tk.Tk):
             threading.Thread(target=self.look_for_update, daemon=True).start()
             self.after(500, self.hear_update)
         self.sleeping = "--startup" in sys.argv
-        if self.sleeping:                   # 자동 실행: 작업 표시줄에서 기다리다가 창을 열면 검사한다
+        if self.sleeping:                   # 자동 실행: 트레이가 준비되면 guard가 트레이로 옮긴다
             self.waiting("체크아웃이 켜져 있어요", "자리를 뜰 때 이 창을 열면 바로 검사해요")
             self.iconify()
         else:
@@ -498,39 +500,98 @@ class App(tk.Tk):
         if self.sleeping and self.state() == "normal" and (event is None or event.widget is self):
             self.search([])
 
+    def hide(self):
+        """시계 옆 트레이로 들어간다. 아이콘을 못 만들었으면 다시 열 방법이 없어지니 작업 표시줄에 둔다."""
+        if self.tray and self.tray.add():
+            self.withdraw()
+        else:
+            self.iconify()
+
     def rest(self):
-        """작업 표시줄에서 기다린다. 창을 다시 열면 검사한다."""
+        """숨어서 기다린다. 창을 다시 열면 검사한다."""
         self.waiting("체크아웃이 켜져 있어요", "자리를 뜰 때 이 창을 열면 바로 검사해요")
-        self.iconify()
+        self.hide()
         self.after(400, lambda: setattr(self, "sleeping", True))
 
+    def open(self):
+        """트레이에서 꺼낸다. 기다리는 중이었으면 창이 나타나면서 바로 검사한다."""
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+
     def closing(self):
-        """창의 X. 끄지 않고 작업 표시줄로 들어간다. 켜 두어야 PC를 끌 때 알려줄 수 있다."""
-        if self.state() == "iconic":        # 이미 들어가 있는데 또 닫으라면(작업 표시줄에서 '창 닫기') 정말 끈다
+        """창의 X. 끄지 않고 트레이로 들어간다. 켜 두어야 PC를 끌 때 알려줄 수 있다."""
+        if self.state() == "iconic" and not (self.tray and self.tray.shown):
             if not self.busy:
-                self.destroy()
+                self.destroy()              # 트레이를 못 쓰는 PC: 작업 표시줄에서 '창 닫기'를 누르면 끈다
             return
         if startup.first_close():
-            messagebox.showinfo("작업 표시줄에서 기다릴게요", "창을 닫아도 꺼지지 않고, PC를 끌 때 정리했는지 알려드려요.\n\n"
-                                "완전히 끄려면 왼쪽 아래 '완전히 끄기'를 누르거나,\n작업 표시줄 아이콘을 오른쪽 클릭해 '창 닫기'를 누르세요.")
+            messagebox.showinfo("시계 옆에서 기다릴게요", "창을 닫아도 꺼지지 않고, PC를 끌 때 정리했는지 알려드려요.\n\n"
+                                "아이콘은 화면 오른쪽 아래 시계 옆에 있어요. 안 보이면 ∧ 를 누르세요.\n"
+                                "완전히 끄려면 아이콘을 오른쪽 클릭해 '완전히 끄기'를 누르세요.")
         if self.busy:
-            self.iconify()                  # 검사나 정리는 뒤에서 마저 하고, 열면 결과가 보인다
+            self.hide()                     # 검사나 정리는 뒤에서 마저 하고, 열면 결과가 보인다
         else:
             self.rest()
+
+    def destroy(self):
+        if self.tray:
+            self.tray.remove()              # 안 지우면 마우스를 올릴 때까지 빈 아이콘이 남는다
+        super().destroy()
 
     def unsaved(self):
         """PC를 끌 때 알려야 하는지. 정리한 지 10분이 지나면 그사이 또 썼을 수 있다고 본다."""
         return time.time() - self.cleaned_at > 600
 
     def guard(self):
-        """PC 종료 알림을 창에 붙인다. 창이 새로 만들어졌으면 다시 붙인다."""
+        """종료 알림과 트레이 신호를 받을 창을 만들어 붙인다.
+        창이 하나도 안 보이는 프로그램은 윈도우가 종료를 잠깐 멈춰 주지 않는다. 트레이에 숨어 있어도 알릴 수 있게,
+        화면 밖에 투명한 창을 하나 늘 띄워 둔다."""
         try:
-            window = int(self.wm_frame(), 16)
-            if window != self.watched and power.watch(window, self.unsaved, lambda: setattr(self, "back", True)):
+            if self.helper is None:
+                self.helper = tk.Toplevel(self)
+                self.helper.title(tray.HELPER)
+                self.helper.overrideredirect(True)
+                self.helper.geometry("1x1-9000-9000")
+                if sys.platform == "win32":
+                    self.helper.attributes("-alpha", 0.0)
+                self.helper.update_idletasks()
+            window = int(self.helper.wm_frame(), 16)
+            if window != self.watched and power.watch(window, self.unsaved, lambda: setattr(self, "back", True), self.heard):
                 self.watched = window
-        except (ValueError, OSError, AttributeError):
+                self.tray = tray.Tray(window, sys.executable if FROZEN else APP_DIR / "checkout.ico")
+            if self.tray and not self.tray.shown and self.tray.add() and self.sleeping and self.state() == "iconic":
+                self.withdraw()             # 로그인 직후라 트레이가 늦게 준비됐다. 작업 표시줄에서 옮긴다
+        except (ValueError, OSError, AttributeError, tk.TclError):
             pass
         self.after(3000, self.guard)
+
+    def heard(self, message, data):
+        """윈도우가 부르는 중이라 적어 두기만 하고, 처리는 poll이 한다."""
+        if message == tray.CLICK and data & 0xFFFF in (tray.LEFT, tray.RIGHT):
+            self.asked = "열기" if data & 0xFFFF == tray.LEFT else "메뉴"
+        elif message == tray.SHOW:
+            self.asked = "열기"
+        elif self.tray and message == self.tray.reborn:
+            self.tray.shown = False         # 탐색기가 다시 켜져 아이콘이 사라졌다. guard가 다시 만든다
+
+    def tray_menu(self):
+        menu = tk.Menu(self.helper, tearoff=0, font=self.f(13))
+        menu.add_command(label="열기", command=self.open)
+        menu.add_command(label="지금 검사", command=lambda: (self.open(), self.search([])))
+        menu.add_separator()
+        menu.add_command(label="완전히 끄기", command=self.quit_all)
+        tray.forward(self.watched)
+        try:
+            menu.tk_popup(*self.winfo_pointerxy())
+        finally:
+            menu.grab_release()
+
+    def quit_all(self):
+        if self.busy and self.view == "deleting":
+            messagebox.showinfo("정리하는 중이에요", "지우는 중에는 끌 수 없어요. 끝난 뒤에 다시 눌러주세요.")
+        else:
+            self.destroy()
 
     def come_back(self):
         """사용자가 종료를 취소했다. 창을 앞으로 꺼내 바로 검사한다."""
@@ -728,7 +789,7 @@ class App(tk.Tk):
             return
         self.auto_switch(now)
         if now:
-            messagebox.showinfo("자동 실행을 켰어요", "이 계정으로 로그인하면 체크아웃이 작업 표시줄에서 기다려요.\n"
+            messagebox.showinfo("자동 실행을 켰어요", "이 계정으로 로그인하면 체크아웃이 시계 옆에서 기다려요.\n"
                                 "PC를 끌 때 아직 정리하지 않았으면 알려드려요.\n\n프로그램 파일을 옮기면 다시 켜야 해요.")
         elif want:
             messagebox.showwarning("자동 실행을 켜지 못했어요", "윈도우에서만 쓸 수 있거나, 이 PC의 설정 때문에 막혔어요.")
@@ -751,7 +812,7 @@ class App(tk.Tk):
                     self.offer_update()
         except queue.Empty:
             pass
-        # 작업 표시줄에서 기다리는 중이면 방해되지 않으니 알아서 바꾼다. 같은 버전은 한 번만 해 본다
+        # 트레이에서 기다리는 중이면 방해되지 않으니 알아서 바꾼다. 같은 버전은 한 번만 해 본다
         if self.fresh and self.sleeping and not self.busy and self.fresh["build"] > self.tried:
             self.install_update(ask=False)
         self.after(1000, self.hear_update)
@@ -790,10 +851,10 @@ class App(tk.Tk):
         self.work(job, lambda error: self.updated(error, quiet))
 
     def updated(self, error, quiet=False):
-        hidden = self.state() == "iconic"
+        hidden = self.state() != "normal"
         if not error:
-            try:                            # 작업 표시줄에 있던 것은 새 버전도 작업 표시줄에서 시작한다
-                update.start_again(OWN, *(["--startup"] if hidden else []), *([] if self.unsaved() else ["--cleaned"]))
+            try:                            # 숨어 있던 것은 새 버전도 숨어서 시작한다
+                update.start_again(OWN, "--restart", *(["--startup"] if hidden else []), *([] if self.unsaved() else ["--cleaned"]))
             except OSError as e:
                 error = f"새 버전으로 바꿨지만 다시 켜지 못했어요. 프로그램을 직접 켜주세요.\n{e}"
         if not error:
@@ -848,6 +909,11 @@ class App(tk.Tk):
             pass
         if self.back:
             self.come_back()
+        asked, self.asked = self.asked, ""
+        if asked == "열기":
+            self.open()
+        elif asked == "메뉴":
+            self.tray_menu()
         self.after(80, self.poll)
 
     # ------------------------------------------------ 1. 켜자마자 검사
@@ -1493,7 +1559,7 @@ class App(tk.Tk):
         row = tk.Frame(box, bg=BG)
         row.pack(pady=(self.px(4), self.px(10)))
         self.link(row, "다시 검사", lambda: self.search([])).pack(side="left", padx=self.px(8))
-        self.link(row, "작업 표시줄로", self.closing).pack(side="left", padx=self.px(8))
+        self.link(row, "창 닫기", self.closing).pack(side="left", padx=self.px(8))
         self.link(row, "완전히 끄기", self.destroy).pack(side="left", padx=self.px(8))
         self.label(box, "중요한 계정은 휴대폰에서 '다른 기기 로그아웃'도 해두면 더 안전해요", 13, SUB).pack()
 
@@ -1524,4 +1590,5 @@ if __name__ == "__main__":
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except (AttributeError, OSError):
             pass
-    App().mainloop()
+    if tray.only_one(20 if "--restart" in sys.argv else 0):
+        App().mainloop()
