@@ -24,6 +24,8 @@ for _ in range(int(os.environ.get("TRIES", "40"))):
             why = "페이지가 아직 예전 버전"
         elif hashlib.sha256(get("/Checkout.exe")).hexdigest() != want:
             why = "exe가 아직 예전 버전"
+        elif json.loads(get("/version.json")).get("sha256") != want:
+            why = "업데이트 정보가 아직 예전 버전"
         elif json.loads(get("/api/judge")).get("key_registered") is not True:
             why = "AI 서버에 키가 없음"
         else:

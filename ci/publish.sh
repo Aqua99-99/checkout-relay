@@ -2,9 +2,9 @@
 # 검사를 통과한 묶음을 배포 위치(public, api)에 넣고 커밋한다. Vercel이 이 커밋을 보고 배포한다.
 set -euo pipefail
 bundle="$1"
-for f in public/Checkout.exe public/index.html api/judge.py; do test -s "$bundle/$f"; done
+for f in public/Checkout.exe public/index.html public/version.json api/judge.py; do test -s "$bundle/$f"; done
 mkdir -p api public
-cp "$bundle/public/Checkout.exe" "$bundle/public/index.html" public/
+cp "$bundle/public/Checkout.exe" "$bundle/public/index.html" "$bundle/public/version.json" public/
 cp "$bundle/api/judge.py" api/judge.py
 git rm -q --ignore-unmatch Checkout.exe index.html desktop/demo.py      # 이제 안 쓰는 예전 파일
 git add public api/judge.py

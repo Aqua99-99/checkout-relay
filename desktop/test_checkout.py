@@ -1033,7 +1033,8 @@ class CheckoutTest(unittest.TestCase):
                 for _ in range(5):
                     app.time.sleep(0.05)
                     gui.update()
-                self.assertEqual(str(gui.rows[0][0].cget("image")), str(gui.icons["done"]))
+                shown = gui.rows[0][0].cget("image")               # 윈도우에서는 (이름,) 묶음으로 온다
+                self.assertEqual(str(shown[0] if isinstance(shown, tuple) else shown), str(gui.icons["done"]))
                 items = list(self.scan().values())
                 gui.env, gui.start, gui.open_ = self.env, self.start, ["chrome.exe", "msedge.exe"]
                 gui.points = {"켬": self.start - 5400, "로그인": self.start, "깨움": self.start + 3600}
@@ -1326,6 +1327,64 @@ class CheckoutTest(unittest.TestCase):
         lost.data["mtime"] -= 5                                   # 검사한 뒤에 바뀐 파일은 지우지 않고 '못 지움'으로 알린다
         core.clean(chosen, lambda n: told.append(("start", n)), lambda n, error: told.append(("bad" if error else "end", n)))
         self.assertEqual(told, [e for n, i in enumerate(chosen) for e in (("start", n), ("bad" if i is lost else "end", n))])
+
+
+    def test_update_installs_only_the_right_file(self):
+        """진짜 서버를 띄워 받기부터 바꾸기까지 해 본다. 확인값이 다르거나 다른 곳으로 넘기면 그대로 둔다."""
+        import hashlib
+        import tempfile
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from unittest import mock
+        import update
+        body, page = b"new exe" * 100000, {}
+
+        class Site(BaseHTTPRequestHandler):
+            def do_GET(self):
+                got = page.get(self.path.split("?")[0])
+                self.send_response(302 if isinstance(got, str) else 200 if got is not None else 404)
+                if isinstance(got, str):
+                    self.send_header("Location", got)
+                self.end_headers()
+                if isinstance(got, bytes):
+                    self.wfile.write(got)
+
+            def log_message(self, *a):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        exe = Path(tempfile.mkdtemp()) / "Checkout.exe"
+        exe.write_bytes(b"old")
+        info = {"build": 8, "sha256": hashlib.sha256(body).hexdigest(), "size": len(body)}
+        with mock.patch.object(update, "SITE", f"http://127.0.0.1:{server.server_port}"), \
+                mock.patch.object(update, "possible", lambda: True), mock.patch.object(update, "BUILD", 7):
+            self.assertIsNone(update.newer())                     # 정보가 없으면 조용히 넘어간다
+            page["/version.json"] = json.dumps(info).encode()
+            self.assertEqual(update.newer(), info)
+            for build in (7, 6, 0):                               # 같은 버전, 예전 버전으로는 바꾸지 않는다
+                page["/version.json"] = json.dumps({**info, "build": build}).encode()
+                self.assertIsNone(update.newer())
+            for bad in (body[:-1], body + b"x", b"x" + body[1:], None, "/other.exe"):
+                page.update({"/Checkout.exe": bad, "/other.exe": body})
+                with self.assertRaises(ValueError):
+                    update.download(info, exe)
+                self.assertEqual([p.name for p in exe.parent.iterdir()], ["Checkout.exe"])
+                self.assertEqual(exe.read_bytes(), b"old")
+            page["/Checkout.exe"], told = body, []
+            update.swap(exe, update.download(info, exe, told.append))
+            self.assertEqual((exe.read_bytes(), told[-1]), (body, 1.0))
+            update.sweep(exe)
+            self.assertEqual([p.name for p in exe.parent.iterdir()], ["Checkout.exe"])
+            with self.assertRaises(OSError):                      # 새 파일이 사라졌으면 원래 파일로 되돌린다
+                update.swap(exe, exe.with_name("none"))
+            self.assertEqual(exe.read_bytes(), body)
+        for raw in (b"", b"[]", b"{}", b'{"build":"9","sha256":"a","size":1}', json.dumps({**info, "size": 10**12}).encode(),
+                    json.dumps({**info, "build": True}).encode()):
+            self.assertIsNone(update.read_info(raw))
+        self.assertTrue(update.SITE.startswith("https://"))
+        self.assertEqual(update.BUILD, 0)                         # 저장소의 번호는 0. 깃허브가 만들 때만 바뀐다
 
 
 if __name__ == "__main__":

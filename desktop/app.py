@@ -18,6 +18,7 @@ import ai
 import core
 import logo
 import startup
+import update
 
 BLUE, RED, GREEN, SUB, NOTE = "#0067C0", "#B3202E", "#0F7B0F", "#5A5A5A", "#FFF4CE"
 INK, PICK = "#1B1B1B", "#CFE4F7"
@@ -31,6 +32,7 @@ OWN = Path(sys.executable).resolve() if FROZEN else APP_DIR     # 검사에서 �
 STARTS = [("켬", "PC 켬"), ("로그인", "로그인"), ("깨움", "절전 해제")]
 SCAN_STEPS = ["브라우저와 카카오톡 로그인", "윈도우에 남은 흔적", "프로그램 로그인과 인증서", "내가 만든 파일",
               "파일이 무엇인지 판단"]
+UPDATE_STEPS = ["새 버전 받기", "받은 파일이 맞는지 확인", "바꾸고 다시 켜기"]
 GROUPS = [("", "전체"), ("로그인", "로그인·인증"), ("브라우저", "기록과 흔적"), ("파일", "파일")]
 STATES = [("", "모든 상태"), (core.HIGH, "위험"), (core.MID, "보통"), (core.ASK, "확인 필요"), (core.KEEP, "유지"),
           ("checked", "체크한 것")]
@@ -159,6 +161,10 @@ class App(tk.Tk):
         self.view, self.note, self.body, self.sent = "", None, None, False
         self.bars()
         self.after(80, self.poll)
+        self.news, self.fresh = queue.Queue(), None
+        if update.possible():
+            threading.Thread(target=self.look_for_update, daemon=True).start()
+            self.after(500, self.hear_update)
         self.sleeping = "--startup" in sys.argv
         if self.sleeping:                   # 자동 실행: 작업 표시줄에서 기다리다가 창을 열면 검사한다
             self.waiting("체크아웃이 켜져 있어요", "자리를 뜰 때 이 창을 열면 바로 검사해요")
@@ -264,6 +270,7 @@ class App(tk.Tk):
         tools.pack(side="top", fill="x")
         ttk.Button(tools, text="다시 검사", command=lambda: self.search([])).pack(side="left")
         ttk.Button(tools, text="시간 정하기...", command=self.change_start).pack(side="left", padx=self.px(6))
+        self.tools = tools
         self.auto_switch = self.switch(tools, "로그인할 때 자동 실행", self.toggle_auto)
         self.auto_switch(startup.is_on())
         self.ai_switch = self.switch(tools, "AI 판단", self.toggle_ai)
@@ -273,7 +280,8 @@ class App(tk.Tk):
         foot.pack(side="bottom", fill="x")
         self.status = ttk.Label(foot, text="", foreground=SUB)
         self.status.pack(side="left")
-        ttk.Label(foot, text="체크한 것만 지워요", foreground=SUB).pack(side="right")
+        ttk.Label(foot, text="체크한 것만 지워요 · " + (f"버전 {update.BUILD}" if update.BUILD else "직접 만든 버전"),
+                  foreground=SUB).pack(side="right")
         ttk.Separator(self).pack(side="bottom", fill="x")
 
     def switch(self, parent, text, command):
@@ -317,6 +325,48 @@ class App(tk.Tk):
                                 "자리를 뜰 때 창을 열면 바로 검사해요.\n\n프로그램 파일을 옮기면 다시 켜야 해요.")
         elif want:
             messagebox.showwarning("자동 실행을 켜지 못했어요", "윈도우에서만 쓸 수 있거나, 이 PC의 설정 때문에 막혔어요.")
+
+    # ------------------------------------------------ 업데이트
+
+    def look_for_update(self):
+        update.sweep(OWN)
+        self.news.put(update.newer())
+
+    def hear_update(self):
+        try:
+            self.fresh = self.news.get_nowait()
+        except queue.Empty:
+            self.after(500, self.hear_update)
+            return
+        if self.fresh:                      # 저절로 바꾸지 않고 단추만 보여준다
+            ttk.Button(self.tools, text="새 버전으로 업데이트", command=self.install_update).pack(side="left")
+
+    def install_update(self):
+        if self.busy or not self.fresh:
+            return
+        if not messagebox.askokcancel("새 버전으로 업데이트", "새 버전을 받아 프로그램을 다시 켤게요.\n"
+                                      "지금 목록은 닫히고, 켜진 뒤에 처음부터 다시 검사해요. 아무것도 지우지 않아요."):
+            return
+        self.waiting("새 버전으로 바꾸고 있어요", "끝나면 저절로 다시 켜져요", UPDATE_STEPS)
+
+        def job():
+            try:
+                new = update.download(self.fresh, OWN, lambda part: self.at(0, f"{part:.0%}", part))
+                self.at(2)
+                update.swap(OWN, new)
+                update.start_again(OWN)
+            except ValueError as e:
+                return str(e)
+            except OSError as e:
+                return f"프로그램 파일을 바꾸지 못했어요. 지금 버전을 그대로 써도 돼요.\n{e}"
+        self.work(job, self.updated)
+
+    def updated(self, error):
+        if error:
+            messagebox.showwarning("업데이트하지 못했어요", error)
+            self.search([])
+        else:
+            self.destroy()
 
     def page(self):
         if self.body:

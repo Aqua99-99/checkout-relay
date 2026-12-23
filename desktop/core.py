@@ -959,7 +959,8 @@ def scan_files(folders, start, own_dir=None):
                 continue                      # 우리 프로그램 폴더는 건너뛴다
             for name in names:
                 path = here / name
-                if own and here.resolve() == own.parent and name.lower() in (own.name.lower(), "config.json", "relay.txt"):
+                if own and here.resolve() == own.parent and name.lower() in (
+                        own.name.lower(), own.name.lower() + ".old", own.name.lower() + ".new", "config.json", "relay.txt"):
                     continue                  # 우리 프로그램과 설정(내 AI 키가 들어 있다)
                 if name.lower() in SKIP_NAMES or path.suffix.lower() in SKIP_EXT \
                         or name.startswith("~$") or path.is_symlink() or path in seen:
