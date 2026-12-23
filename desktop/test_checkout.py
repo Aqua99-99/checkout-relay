@@ -702,6 +702,9 @@ class CheckoutTest(unittest.TestCase):
         self.assertTrue(any(i.by_ai for i in self.scan(config).values() if i.action == "file"))
         self.assertEqual((seen[0][0], seen[0][1]["model"]), ("Bearer sk-TEST", "gpt-6-luna"))
         self.assertEqual(seen[0][1]["reasoning_effort"], "low")
+        import urllib.request
+        with urllib.request.urlopen(config["relay_url"], timeout=5) as r:
+            self.assertEqual(json.load(r), {"ok": True, "key_registered": True, "model": "gpt-6-luna"})
         relay.UPSTREAM, relay.BAZE, relay.OPENAI = "구글", "BAZE", "OPENAI"
         self.assertEqual([relay.upstream(k) for k in ("sk-TEST", "baze_TEST", "AIza-TEST")], ["OPENAI", "BAZE", "구글"])
         for raw, want in ((b'{"error":{"code":"insufficient_quota","message":"sk-SECRET"}}', ", insufficient_quota"),
