@@ -1,8 +1,8 @@
 """체크아웃 중계 서버 (Vercel용). 외부 패키지 없음.
 
-앱 → 이 서버 → AI. 구글 키면 Gemini, BAZE 키면 BAZE를 거쳐 GPT-6 Luna를 쓴다.
+앱 → 이 서버 → AI. OpenAI 키(sk-)면 GPT-6 Luna, BAZE 키(baze_)면 BAZE를 거쳐 GPT-6 Luna, 구글 키면 Gemini를 쓴다.
    API 키는 서버의 환경 변수(GEMINI_API_KEY)에만 있다.
-   구글 키와 BAZE 키(baze_로 시작)를 둘 다 받는다. 키를 보고 보낼 곳을 고르니 바꿀 때는 키만 갈아 끼우면 된다.
+   키를 보고 보낼 곳을 고르니 바꿀 때는 키만 갈아 끼우면 된다.
  - 프롬프트와 모델은 서버가 정한다. 앱은 파일 목록만 보낼 수 있어 공짜 AI로 쓰기 어렵다.
  - 답도 정해진 형식(종류/추천/짧은 이유)만 돌려준다.
  - 받은 내용과 AI의 답은 저장하거나 기록하지 않는다.
@@ -19,8 +19,9 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 
 UPSTREAM = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+OPENAI = "https://api.openai.com/v1/chat/completions"
 BAZE = "https://factchat-cloud.mindlogic.ai/v1/gateway/chat/completions/"
-MODEL, BAZE_MODEL = "gemini-3.5-flash-lite", "gpt-6-luna"
+MODEL, GPT = "gemini-3.5-flash-lite", "gpt-6-luna"
 KINDS = ("과제", "개인서류", "수업자료", "설치파일", "사진", "기타")
 ADVICE = ("삭제", "확인", "유지")
 MAX_BODY, MAX_FILES = 60_000, 20
@@ -141,12 +142,21 @@ def clean_answer(text, count):
             and r["kind"].strip() in KINDS and r["advice"].strip() in ADVICE]
 
 
+def why(error):
+    """AI 회사가 준 오류 이름(insufficient_quota 등)만 꺼낸다. 설명 글에는 키 일부가 섞일 수 있어 버린다."""
+    try:
+        name = json.loads(error.read(20_000))["error"]["code"]
+        return ", " + name if isinstance(name, str) and re.fullmatch(r"[a-z_]{3,40}", name) else ""
+    except Exception:
+        return ""
+
+
 def upstream(key):
-    return BAZE if key.startswith("baze_") else UPSTREAM
+    return BAZE if key.startswith("baze_") else OPENAI if key.startswith("sk-") else UPSTREAM
 
 
 def ask(files, key, prompt=PROMPT, clean=clean_answer):
-    model = os.environ.get("GEMINI_MODEL", "").strip() or (BAZE_MODEL if key.startswith("baze_") else MODEL)
+    model = os.environ.get("GEMINI_MODEL", "").strip() or (GPT if key.startswith(("baze_", "sk-")) else MODEL)
     body = {"model": model,
             "messages": [{"role": "system", "content": prompt},
                          {"role": "user", "content": json.dumps(files, ensure_ascii=False)}]}
@@ -200,7 +210,7 @@ class handler(BaseHTTPRequestHandler):
             return self.reply(200, {"files": ask(files, key)})
         except urllib.error.HTTPError as e:       # 자세한 내용은 숨기고 번호만 알려준다
             code = e.code if e.code in (429, 503) else 502
-            return self.reply(code, {"error": f"AI 오류 (HTTP {e.code})"})
+            return self.reply(code, {"error": f"AI 오류 (HTTP {e.code}{why(e)})"})
         except Exception as e:
             return self.reply(502, {"error": f"AI 답을 받지 못했어요 ({type(e).__name__})"})
 
