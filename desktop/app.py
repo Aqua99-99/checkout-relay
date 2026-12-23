@@ -20,9 +20,9 @@ import logo
 import startup
 import update
 
-BLUE, RED, GREEN, SUB, NOTE = "#0067C0", "#B3202E", "#0F7B0F", "#5A5A5A", "#FFF4CE"
-INK, PICK = "#1B1B1B", "#CFE4F7"
-DOTS = {core.HIGH: "#D13438", core.MID: "#E8A200", core.ASK: "#4A90D9", core.KEEP: "#A6A6A6"}      # 상태를 나타내는 점
+BG, CARD, INK, SUB, LINE = "#F2F2F7", "#FFFFFF", "#1C1C1E", "#636366", "#E3E3E8"
+BLUE, DEEP, RED, GREEN, NOTE = "#0064D6", "#0052B0", "#C0271F", "#23813D", "#FFF3CD"
+TONES = {core.HIGH: RED, core.MID: "#8A5A00", core.ASK: "#2B5FA8", core.KEEP: SUB}
 FONT = "Malgun Gothic" if sys.platform == "win32" else "Noto Sans CJK KR"
 FROZEN = getattr(sys, "frozen", False)
 APP_DIR = Path(sys.executable if FROZEN else __file__).resolve().parent
@@ -34,8 +34,7 @@ SCAN_STEPS = ["브라우저와 카카오톡 로그인", "윈도우에 남은 흔
               "파일이 무엇인지 판단"]
 UPDATE_STEPS = ["새 버전 받기", "받은 파일이 맞는지 확인", "바꾸고 다시 켜기"]
 GROUPS = [("", "전체"), ("로그인", "로그인·인증"), ("브라우저", "기록과 흔적"), ("파일", "파일")]
-STATES = [("", "모든 상태"), (core.HIGH, "위험"), (core.MID, "보통"), (core.ASK, "확인 필요"), (core.KEEP, "유지"),
-          ("checked", "체크한 것")]
+STATES = [("", "모두"), (core.HIGH, "위험"), (core.ASK, "확인 필요"), ("checked", "선택함")]
 
 
 def make_span(day, begin, end, now):
@@ -77,11 +76,6 @@ def careful(items):
     """'전체 선택'에 그냥 넣으면 안 되는 것: 앞사람 것일 수 있거나, 내 과제이거나, 되돌리기 어려운 인증서."""
     return [i for i in items if not i.checked and (
         i.level == core.ASK or i.id in ("cert:new", "ssh") or i.data.get("kind") == "과제")]
-
-
-def first_sentence(text):
-    """표에는 첫 문장만 넣는다. 나머지는 '자세히'에 나온다."""
-    return re.split(r"(?<=[요다])\.\s", text, maxsplit=1)[0].rstrip(".")
 
 
 def shorten(text, width, measure):
@@ -139,16 +133,153 @@ def stroke(points, half):
     return far
 
 
+class Sheet:
+    """둥근 흰 카드에 줄을 담은 목록. 줄이 많아도 빠르게 그림판 하나에 그린다.
+    sections = [(제목, [줄])], 줄 = {key, icon, title, sub, right, tone, fg}"""
+
+    def __init__(self, app, parent, click=None):
+        self.app, self.click, self.px = app, click, app.px
+        self.wrap = tk.Frame(parent, bg=BG)
+        self.c = tk.Canvas(self.wrap, bg=BG, highlightthickness=0, takefocus=1 if click else 0, yscrollincrement=1,
+                           cursor="hand2" if click else "")
+        self.bar = tk.Canvas(self.wrap, bg=BG, width=self.px(10), highlightthickness=0)
+        self.bar.pack(side="right", fill="y")
+        self.c.pack(side="left", fill="both", expand=True)
+        self.thumb = self.bar.create_line(0, 0, 0, 0, fill="#C2C2C8", width=self.px(5), capstyle="round")
+        self.sections, self.rows, self.width, self.spot = [], {}, 0, None
+        self.c.config(yscrollcommand=self.scrolled)
+        self.c.bind("<Configure>", self.resized)
+        self.bar.bind("<Button-1>", self.drag)
+        self.bar.bind("<B1-Motion>", self.drag)
+        if click:
+            self.c.bind("<Button-1>", lambda e: (self.c.focus_set(), self.press(self.find(e.y))))
+            self.c.bind("<space>", lambda e: self.press(self.spot))
+            self.c.bind("<Down>", lambda e: self.step(1))
+            self.c.bind("<Up>", lambda e: self.step(-1))
+            self.c.bind("<FocusOut>", lambda e: self.c.delete("focus"))
+        app.sheet = self
+
+    def set(self, sections):
+        self.sections, self.spot = sections, None
+        self.draw()
+        self.c.yview_moveto(0)
+
+    def resized(self, event):
+        if event.width != self.width:
+            self.width = event.width
+            top = self.c.canvasy(0)
+            self.draw()
+            self.c.yview_moveto(0)
+            self.c.yview_scroll(int(top), "units")
+
+    def draw(self):
+        c, px, app = self.c, self.px, self.app
+        c.delete("all")
+        self.rows = {}
+        w = self.width or c.winfo_width()
+        if w < px(200):                     # 아직 크기가 정해지지 않았다. 정해지면 다시 불린다
+            return
+        y = 0
+        for n, (name, rows) in enumerate(self.sections):
+            y += px(18) if n else 0
+            if name:
+                c.create_text(px(16), y, text=name, anchor="nw", font=app.f(13), fill=SUB)
+                y += px(26)
+            top = y
+            for i, row in enumerate(rows):
+                left, right = px(54), w - px(16)
+                tag = c.create_text(right, 0, text=row.get("right", ""), anchor="e", font=app.f(13, True), fill=row.get("tone", SUB))
+                room = right - left - max(px(76), c.bbox(tag)[2] - c.bbox(tag)[0] + px(16) if row.get("right") else 0)
+                title = c.create_text(left, y + px(10), text=shorten(row["title"], room, app.f(16).measure), anchor="nw",
+                                      font=app.f(16), fill=row.get("fg", INK))
+                high = px(54)
+                if row.get("sub"):          # 이유는 줄이지 않고 줄을 바꿔 모두 보여준다
+                    sub = c.create_text(left, y + px(34), text=row["sub"], anchor="nw", width=room, font=app.f(13), fill=SUB)
+                    high = max(px(62), c.bbox(sub)[3] - y + px(11))
+                else:
+                    c.coords(title, left, y + high / 2)
+                    c.itemconfig(title, anchor="w")
+                c.coords(tag, right, y + high / 2)
+                icon = c.create_image(px(16), y + high / 2, image=row["icon"], anchor="w")
+                if i:
+                    c.create_line(left, y, w, y, fill=LINE)
+                self.rows[row["key"]] = {"top": y, "bottom": y + high, "icon": icon, "right": tag, "title": title}
+                y += high
+            c.tag_lower(c.create_rectangle(0, top, w, y, fill=CARD, width=0))
+            nw, ne, sw, se = app.corners(CARD, BG)
+            for x, yy, image, anchor in ((0, top, nw, "nw"), (w, top, ne, "ne"), (0, y, sw, "sw"), (w, y, se, "se")):
+                c.create_image(x, yy, image=image, anchor=anchor)
+        c.config(scrollregion=(0, 0, w, y + px(8)))
+
+    def change(self, key, icon=None, right=None, tone=None, fg=None):
+        row = self.rows.get(key)
+        if row:
+            if icon is not None:
+                self.c.itemconfig(row["icon"], image=icon)
+            if right is not None:
+                self.c.itemconfig(row["right"], text=right, fill=tone or SUB)
+            if fg is not None:
+                self.c.itemconfig(row["title"], fill=fg)
+
+    def find(self, y):
+        y = self.c.canvasy(y)
+        return next((k for k, r in self.rows.items() if r["top"] <= y < r["bottom"]), None)
+
+    def press(self, key):
+        if self.click and key in self.rows:
+            self.spot = key
+            self.click(key)
+
+    def step(self, by):
+        """화살표로 옮겨 다니고 스페이스로 고른다."""
+        keys = list(self.rows)
+        if not keys:
+            return "break"
+        at = keys.index(self.spot) + by if self.spot in keys else 0
+        self.spot = keys[max(0, min(len(keys) - 1, at))]
+        row = self.rows[self.spot]
+        self.c.delete("focus")
+        self.c.create_rectangle(self.px(3), row["top"] + self.px(3), self.width - self.px(4), row["bottom"] - self.px(3),
+                                outline=BLUE, width=2, tags="focus")
+        self.see(self.spot)
+        return "break"
+
+    def see(self, key):
+        row = self.rows.get(key)
+        if row:
+            top, high = self.c.canvasy(0), self.c.winfo_height()
+            if row["top"] < top:
+                self.c.yview_scroll(int(row["top"] - top), "units")
+            elif row["bottom"] > top + high:
+                self.c.yview_scroll(int(row["bottom"] - top - high + self.px(8)), "units")
+
+    def scrolled(self, first, last):
+        first, last, h, x = float(first), float(last), self.bar.winfo_height(), self.px(6)
+        if last - first >= 1:
+            self.bar.coords(self.thumb, -20, 0, -20, 0)
+        else:
+            self.bar.coords(self.thumb, x, h * first + self.px(4), x, max(h * last, h * first + self.px(30)) - self.px(4))
+
+    def drag(self, event):
+        first, last = self.c.yview()
+        self.c.yview_moveto(event.y / max(1, self.bar.winfo_height()) - (last - first) / 2)
+
+    def wheel(self, delta):
+        if self.c.yview() != (0.0, 1.0):
+            self.c.yview_scroll(int(-delta / 120 * self.px(70)), "units")
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.s = max(1.0, self.winfo_fpixels("1i") / 96)
         self.title("체크아웃")
-        self.pics = {}
+        self.configure(bg=BG)
+        self.pics, self.shapes, self.fonts = {}, {}, {}
         self.iconphoto(True, *(self.picture(n) for n in (192, 64, 48, 32)))
-        w, h = self.px(980), min(self.px(700), self.winfo_screenheight() - self.px(80))
+        w, h = self.px(1000), min(self.px(740), self.winfo_screenheight() - self.px(80))
         self.geometry(f"{w}x{h}")
-        self.minsize(self.px(780), self.px(520))
+        self.minsize(self.px(880), min(h, self.px(640)))
         self.look()
         self.busy, self.jobs = False, queue.Queue()
         self.config_ai = ai.load_config(APP_DIR)
@@ -159,7 +290,9 @@ class App(tk.Tk):
         self.open_ = []                     # 켜져 있어서 이번에 건너뛴 브라우저
         self.rows, self.now = [], (0, "", 0.0)     # 기다리는 화면의 단계와 지금 위치
         self.view, self.note, self.body, self.sent = "", None, None, False
-        self.bars()
+        self.sheet = None
+        self.ai_switch = self.auto_switch = lambda on: None
+        self.bind_all("<MouseWheel>", lambda e: self.sheet and self.sheet.wheel(e.delta))
         self.after(80, self.poll)
         self.news, self.fresh = queue.Queue(), None
         if update.possible():
@@ -181,6 +314,12 @@ class App(tk.Tk):
     def px(self, n):
         return int(n * self.s)
 
+    def f(self, size, bold=False):
+        """화면 배율에 맞춘 글꼴."""
+        if (size, bold) not in self.fonts:
+            self.fonts[size, bold] = tkfont.Font(self, family=FONT, size=-self.px(size), weight="bold" if bold else "normal")
+        return self.fonts[size, bold]
+
     def picture(self, size):
         """화면 배율에 가장 가까운 로고 그림."""
         n = min(logo.PNG, key=lambda k: abs(k - size))
@@ -188,22 +327,16 @@ class App(tk.Tk):
             self.pics[n] = tk.PhotoImage(master=self, data=logo.PNG[n])
         return self.pics[n]
 
-    # ------------------------------------------------ 공통
+    # ------------------------------------------------ 그림과 부품
 
     def look(self):
-        """윈도우 기본 모양을 그대로 쓰고, 글꼴과 줄 높이만 맞춘다."""
-        for name in ("TkDefaultFont", "TkTextFont", "TkHeadingFont", "TkMenuFont"):
-            tkfont.nametofont(name, self).configure(family=FONT, size=10, weight="normal")
-        self.font = tkfont.Font(self, family=FONT, size=10)
         style = ttk.Style(self)
-        style.configure("Treeview", rowheight=self.px(30))
-        style.map("Treeview", background=[("selected", PICK)], foreground=[("selected", INK)])
-        style.configure("Go.TButton", font=(FONT, 11, "bold"), padding=(self.px(18), self.px(6)))
-        self.face = "#%02x%02x%02x" % tuple(v // 256 for v in self.winfo_rgb(
-            style.lookup("TFrame", "background") or "#F0F0F0"))
-        self.marks = {(on, level): self.mark(on, DOTS[level]) for on in (False, True) for level in DOTS}
-        self.icons, self.spin = self.step_icons(self.face)
-        self.line_icons, _ = self.step_icons("")      # 표에 넣는 것은 바탕이 투명하다
+        for name in ("TFrame", "TLabel", "TCheckbutton"):
+            style.configure(name, background=BG, font=self.f(14))
+        self.font = self.f(13)
+        self.face = CARD
+        self.icons, self.spin = self.step_icons(CARD)
+        self.checks = {on: self.check_image(on) for on in (False, True)}
         self.switches = {on: self.switch_image(on) for on in (False, True)}
 
     def photo(self, rows):
@@ -216,24 +349,100 @@ class App(tk.Tk):
                     pic.put("{" + colors + "}", to=(part[0][0], y))
         return pic
 
-    def mark(self, on, dot):
-        """표의 줄 앞에 넣는 체크 상자와 상태 점."""
-        n, w = self.px(17), self.px(36)
-        r, line = n * .2, max(1.0, self.s)
+    def rounded(self, w, h, r, fill, back):
+        """모서리가 둥근 네모. 모서리만 계산하고 나머지는 한 번에 채운다."""
+        key = w, h, r, fill, back
+        if key not in self.shapes:
+            pic = tk.PhotoImage(master=self, width=w, height=h)
+            pic.put(fill, to=(0, 0, w, h))
+            for y, row in enumerate(self.quarter(r, fill, back)):
+                for x, color in enumerate(row):
+                    if color != fill:
+                        for a, b in ((x, y), (w - 1 - x, y), (x, h - 1 - y), (w - 1 - x, h - 1 - y)):
+                            pic.put(color, to=(a, b))
+            self.shapes[key] = pic
+        return self.shapes[key]
+
+    def quarter(self, r, fill, back):
+        """왼쪽 위 모서리의 색."""
+        rows = paint(r, r, [(rgb(back), lambda x, y: -1), (rgb(fill), round_box(0, 0, r * 4, r * 4, r))])
+        return [["#%02x%02x%02x" % tuple(round(v) for v in c) for c in row] for row in rows]
+
+    def corners(self, fill, back):
+        """카드 네 귀퉁이에 덧대는 그림: 왼쪽 위, 오른쪽 위, 왼쪽 아래, 오른쪽 아래."""
+        key = "corner", fill, back
+        if key not in self.shapes:
+            rows, r, pics = self.quarter(self.px(14), fill, back), self.px(14), []
+            for up, left in ((1, 1), (1, 0), (0, 1), (0, 0)):
+                pic = tk.PhotoImage(master=self, width=r, height=r)
+                for y, row in enumerate(rows if up else rows[::-1]):
+                    pic.put("{" + " ".join(row if left else row[::-1]) + "}", to=(0, y))
+                pics.append(pic)
+            self.shapes[key] = pics
+        return self.shapes[key]
+
+    def card(self, parent, fill=CARD, back=BG):
+        """모서리가 둥근 상자. 안에 다 넣은 뒤 round_off를 불러야 귀퉁이가 위에 덮인다."""
+        box = tk.Frame(parent, bg=fill)
+        box.fill = fill, back
+        return box
+
+    def round_off(self, box):
+        for pic, (x, y, anchor) in zip(self.corners(*box.fill), ((0, 0, "nw"), (1, 0, "ne"), (0, 1, "sw"), (1, 1, "se"))):
+            tk.Label(box, image=pic, bd=0, padx=0, pady=0, bg=box.fill[0]).place(relx=x, rely=y, anchor=anchor)
+
+    def label(self, parent, text, size=14, color=INK, bold=False, **kw):
+        return tk.Label(parent, text=text, bg=parent["bg"], fg=color, justify=kw.pop("justify", "left"), bd=0,
+                        font=self.f(size, bold), **kw)
+
+    def link(self, parent, text, command, size=15, color=BLUE):
+        """글자만 있는 단추."""
+        word = tk.Label(parent, text=text, bg=parent["bg"], fg=color, font=self.f(size), cursor="hand2", takefocus=1, bd=0,
+                        padx=self.px(8), pady=self.px(7), highlightthickness=1, highlightbackground=parent["bg"], highlightcolor=BLUE)
+        for key in ("<Button-1>", "<Return>", "<space>"):
+            word.bind(key, lambda e: (command(), "break")[1])
+        word.bind("<Enter>", lambda e: word.config(fg=DEEP))
+        word.bind("<Leave>", lambda e: word.config(fg=color))
+        return word
+
+    def pill(self, parent, text, command, width=240, height=50):
+        """파란 큰 단추. 돌려주는 단추의 turn(글, 켤지)으로 바꾼다."""
+        w, h, r = self.px(width), self.px(height), self.px(14)
+        back = parent["bg"]
+        looks = {k: self.rounded(w, h, r, c, back) for k, c in (("on", BLUE), ("over", DEEP), ("off", "#C7C7CC"))}
+        word = tk.Label(parent, text=text, image=looks["on"], compound="center", bg=back, fg="#FFFFFF", font=self.f(17, True),
+                        bd=0, padx=0, pady=0, cursor="hand2", takefocus=1, highlightthickness=2, highlightbackground=back,
+                        highlightcolor=INK)
+        word.live = True
+
+        def turn(text, on=True):
+            word.live = on
+            word.config(text=text, image=looks["on" if on else "off"], cursor="hand2" if on else "arrow", fg="#FFFFFF" if on else "#4A4A4E")
+        word.turn = turn
+        for key in ("<Button-1>", "<Return>", "<space>"):
+            word.bind(key, lambda e: (word.live and command(), "break")[1])
+        word.bind("<Enter>", lambda e: word.live and word.config(image=looks["over"]))
+        word.bind("<Leave>", lambda e: word.live and word.config(image=looks["on"]))
+        return word
+
+    def check_image(self, on):
+        n = self.px(24)
+        c = n / 2
+        dot = lambda k: round_box(c - k, c - k, c + k, c + k, k)
         if on:
-            shapes = [(rgb(BLUE), round_box(0, 0, n, n, r)),
-                      (rgb("#FFFFFF"), stroke(((n * .25, n * .53), (n * .43, n * .70), (n * .76, n * .32)), n * .06))]
-        else:
-            shapes = [(rgb("#767676"), round_box(0, 0, n, n, r)),
-                      (rgb("#FFFFFF"), round_box(line, line, n - line, n - line, max(0.5, r - line)))]
-        k = self.px(4)
-        cx, cy = n + self.px(12), n / 2
-        shapes.append((rgb(dot), round_box(cx - k, cy - k, cx + k, cy + k, k)))
-        return self.photo(paint(w, n, shapes))
+            return self.photo(paint(n, n, [(rgb(BLUE), dot(c - .5)), (rgb("#FFFFFF"), stroke(
+                ((n * .30, n * .52), (n * .44, n * .66), (n * .71, n * .36)), n * .048))]))
+        return self.photo(paint(n, n, [(rgb("#B4B4BB"), dot(c - .5)), (rgb("#FFFFFF"), dot(c - .5 - 1.5 * self.s))]))
+
+    def switch_image(self, on):
+        w, h, gap = self.px(48), self.px(29), self.px(2)
+        x, k = (w - h / 2 if on else h / 2), h / 2 - gap
+        return self.photo(paint(w, h, [(rgb(CARD), lambda x, y: -1), (rgb("#2FA84F" if on else "#D1D1D8"), round_box(0, 0, w, h, h / 2)),
+                                       (rgb("#FFFFFF"), round_box(x - k, h / 2 - k, x + k, h / 2 + k, k))]))
 
     def step_icons(self, back):
         """단계 앞에 넣는 그림: 끝남(초록 체크), 실패(빨간 X), 기다림(회색 점), 하는 중(도는 점 여덟 개)."""
-        n = self.px(18)
+        n = self.px(24)
         c, face = n / 2, rgb(back or "#FFFFFF")
         base = [(face, lambda x, y: -1)] if back else []
         dot = lambda x, y, k: round_box(x - k, y - k, x + k, y + k, k)
@@ -254,55 +463,21 @@ class App(tk.Tk):
             icons[names[-1]] = shapes
         return {k: self.photo(paint(n, n, v)) for k, v in icons.items()}, names
 
-    def switch_image(self, on):
-        w, h, m = self.px(40), self.px(20), self.px(1)
-        line, k = max(1.0, self.s), h * (.30 if on else .27)
-        x = w - h / 2 if on else h / 2
-        shapes = [(rgb(self.face), lambda x, y: -1), (rgb(BLUE if on else "#767676"), round_box(m, m, w - m, h - m, h / 2 - m))]
-        if not on:                          # 꺼짐은 윈도우 11처럼 테두리만
-            shapes.append((rgb("#FAFAFA"), round_box(m + line, m + line, w - m - line, h - m - line, h / 2 - m - line)))
-        shapes.append((rgb("#FFFFFF" if on else "#5C5C5C"), round_box(x - k, h / 2 - k, x + k, h / 2 + k, k)))
-        return self.photo(paint(w, h, shapes))
-
-    def bars(self):
-        """위쪽 도구 모음과 아래쪽 상태 표시줄. 화면이 바뀌어도 그대로 있다."""
-        tools = ttk.Frame(self, padding=(self.px(10), self.px(7)))
-        tools.pack(side="top", fill="x")
-        ttk.Button(tools, text="다시 검사", command=lambda: self.search([])).pack(side="left")
-        ttk.Button(tools, text="시간 정하기...", command=self.change_start).pack(side="left", padx=self.px(6))
-        self.tools = tools
-        self.auto_switch = self.switch(tools, "로그인할 때 자동 실행", self.toggle_auto)
-        self.auto_switch(startup.is_on())
-        self.ai_switch = self.switch(tools, "AI 판단", self.toggle_ai)
-        self.ai_switch(self.use_ai)
-        ttk.Separator(self).pack(side="top", fill="x")
-        foot = ttk.Frame(self, padding=(self.px(10), self.px(3)))
-        foot.pack(side="bottom", fill="x")
-        self.status = ttk.Label(foot, text="", foreground=SUB)
-        self.status.pack(side="left")
-        ttk.Label(foot, text="체크한 것만 지워요 · " + (f"버전 {update.BUILD}" if update.BUILD else "직접 만든 버전"),
-                  foreground=SUB).pack(side="right")
-        ttk.Separator(self).pack(side="bottom", fill="x")
-
     def switch(self, parent, text, command):
-        """켜고 끄는 단추. 돌려주는 함수에 True/False를 넣으면 모양이 바뀐다."""
-        box = ttk.Frame(parent)
-        box.pack(side="right", padx=(self.px(20), 0))
-        word = ttk.Label(box, text=text)
-        word.pack(side="left", padx=(0, self.px(8)))
-        pic = tk.Label(box, bg=self.face, bd=0, highlightthickness=1, highlightbackground=self.face,
-                       highlightcolor=BLUE, takefocus=1, cursor="hand2")
-        pic.pack(side="left")
-        state = ttk.Label(box, text="", width=2)
-        state.pack(side="left", padx=(self.px(6), 0))
-
-        def show(on):
-            pic.config(image=self.switches[bool(on)])
-            state.config(text="켬" if on else "끔")
-        for widget in (word, pic, state):
+        """카드 안의 켜고 끄는 줄. 돌려주는 함수에 True/False를 넣으면 모양이 바뀐다."""
+        line = tk.Frame(parent, bg=CARD, cursor="hand2")
+        line.pack(fill="x")
+        word = self.label(line, text, 15)
+        word.pack(side="left", padx=self.px(14), pady=self.px(13))
+        pic = tk.Label(line, bg=CARD, bd=0, takefocus=1, highlightthickness=1, highlightbackground=CARD, highlightcolor=BLUE)
+        pic.pack(side="right", padx=self.px(12))
+        for widget in (line, word, pic):
             widget.bind("<Button-1>", lambda e: command())
         pic.bind("<space>", lambda e: command())
-        return show
+        return lambda on: pic.winfo_exists() and pic.config(image=self.switches[bool(on)])
+
+    def rule(self, parent):
+        tk.Frame(parent, bg=LINE, height=1).pack(fill="x", padx=(self.px(14), 0))
 
     def toggle_ai(self):
         self.use_ai = not self.use_ai
@@ -338,8 +513,12 @@ class App(tk.Tk):
         except queue.Empty:
             self.after(500, self.hear_update)
             return
-        if self.fresh:                      # 저절로 바꾸지 않고 단추만 보여준다
-            ttk.Button(self.tools, text="새 버전으로 업데이트", command=self.install_update).pack(side="left")
+        self.offer_update()
+
+    def offer_update(self):
+        """저절로 바꾸지 않고 단추만 보여준다."""
+        if self.fresh and self.view == "results":
+            self.link(self.news_box, "새 버전으로 업데이트", self.install_update, 13).pack(side="left", padx=(self.px(4), 0))
 
     def install_update(self):
         if self.busy or not self.fresh:
@@ -368,17 +547,23 @@ class App(tk.Tk):
         else:
             self.destroy()
 
+    # ------------------------------------------------ 공통
+
     def page(self):
         if self.body:
             self.body.destroy()
-        self.note = None
-        self.body = ttk.Frame(self)
+        self.note = self.sheet = None
+        self.ai_switch = self.auto_switch = lambda on: None
+        self.body = tk.Frame(self, bg=BG)
         self.body.pack(fill="both", expand=True)
         return self.body
 
-    def label(self, parent, text, size=10, color="", bold=False, **kw):
-        return ttk.Label(parent, text=text, foreground=color, justify="left",
-                         font=(FONT, size, "bold" if bold else "normal"), **kw)
+    def brand(self, parent):
+        """왼쪽 위의 로고와 이름."""
+        box = tk.Frame(parent, bg=BG)
+        tk.Label(box, image=self.picture(self.px(40)), bg=BG, bd=0).pack(side="left")
+        self.label(box, "체크아웃", 19, INK, True).pack(side="left", padx=(self.px(10), 0))
+        return box
 
     def work(self, job, done):
         """오래 걸리는 일은 뒤에서 하고, 끝나면 화면 쪽에서 done을 부른다."""
@@ -409,11 +594,12 @@ class App(tk.Tk):
 
     def failed(self):
         self.view = "failed"
-        box = ttk.Frame(self.page())
-        box.place(relx=0.5, rely=0.45, anchor="center")
-        self.label(box, "검사를 끝내지 못했어요", 13, bold=True).pack(pady=self.px(12))
-        ttk.Button(box, text="다시 검사", command=lambda: self.search([])).pack()
-        self.status.config(text="검사 실패")
+        page = self.page()
+        self.brand(page).place(x=self.px(24), y=self.px(16))
+        box = tk.Frame(page, bg=BG)
+        box.place(relx=0.5, rely=0.47, anchor="center")
+        self.label(box, "검사를 끝내지 못했어요", 24, INK, True).pack(pady=self.px(18))
+        self.pill(box, "다시 검사", lambda: self.search([])).pack()
 
     def outside(self):
         """파일 정보를 이 PC 밖으로 보내게 되는지."""
@@ -422,8 +608,8 @@ class App(tk.Tk):
     def tell(self):
         """검사하는 동안, 무엇을 밖으로 보내는지 알려준다."""
         if self.note is not None:
-            self.note.config(text="AI 판단이 켜져 있어요. 파일이 무엇인지 알아보려고 파일 이름과, 개인정보를 가린 내용 일부를\n"
-                             "외부 AI(Google)로 보내요. 가리기가 놓치는 내용이 있을 수 있어요. 끄려면 오른쪽 위 'AI 판단'을 누르세요."
+            self.note.config(text="파일이 무엇인지 알아보려고 파일 이름과, 개인정보를 가린 내용 일부를\n"
+                             "외부 AI(Google)로 보내요. 가리기가 놓치는 내용이 있을 수 있어요."
                              if self.outside() else "이번 검사는 이미 AI로 보냈어요. 끈 것은 다음 검사부터 적용돼요."
                              if self.sent else "이 PC 안에서 판단해요. 밖으로 보내지 않아요.")
 
@@ -433,8 +619,9 @@ class App(tk.Tk):
             return
         self.sleeping, self.sent = False, False
         self.waiting("이 PC에 남은 흔적을 찾고 있어요", "찾기만 하고, 지우는 것은 직접 고른 뒤에 해요", SCAN_STEPS)
-        self.note = self.label(self.wait_box, "", 9, SUB)
-        self.note.pack(anchor="w", pady=(self.px(14), 0))
+        self.ai_row()
+        self.note = self.label(self.wait_box, "", 13, SUB, justify="center")
+        self.note.pack(pady=(self.px(10), 0))
         self.tell()
         shown = time.time()
 
@@ -465,42 +652,61 @@ class App(tk.Tk):
                                   "작성 중인 글이 있다면 먼저 저장하세요."):
             self.search(self.open_)
 
+    def ai_row(self):
+        """검사하는 동안에도 AI를 끌 수 있게."""
+        card = self.card(self.wait_box)
+        card.pack(fill="x", pady=(self.px(14), 0))
+        self.ai_switch = self.switch(card, "AI 판단", self.toggle_ai)
+        self.ai_switch(self.use_ai)
+        self.round_off(card)
+
     def change_start(self):
         """몇 시부터 몇 시까지 썼는지 고르는 창."""
         if self.busy or not self.start:
             return
-        win = tk.Toplevel(self, bg=self.face, padx=self.px(18), pady=self.px(14))
+        win = tk.Toplevel(self, bg=BG, padx=self.px(24), pady=self.px(20))
         win.title("시간 정하기")
         win.resizable(False, False)
         win.transient(self)
-        self.label(win, "내가 쓴 시간에 생긴 것만 찾아서 지워요.").pack(anchor="w")
+        self.label(win, "언제 쓰셨어요?", 20, INK, True).pack(anchor="w")
+        self.label(win, "이 시간에 생긴 것만 찾아서 지워요", 13, SUB).pack(anchor="w", pady=(self.px(2), self.px(14)))
         begin, now = datetime.fromtimestamp(self.start), datetime.now()
         to_now = core.until_of(self.start) == core.FOREVER
         end = now if to_now else datetime.fromtimestamp(core.until_of(self.start))
         days = [(now - timedelta(days=n)).date() for n in range(8)]
         names = [("오늘", "어제")[n] if n < 2 else d.strftime("%m-%d") for n, d in enumerate(days)]
-        row = ttk.Frame(win)
-        row.pack(pady=self.px(12))
-        day = ttk.Combobox(row, values=names, width=6, state="readonly")
+        card = self.card(win)
+        card.pack(fill="x")
+        row = tk.Frame(card, bg=CARD)
+        row.pack(padx=self.px(18), pady=self.px(18))
+        day = ttk.Combobox(row, values=names, width=6, state="readonly", font=self.f(15))
         day.current(days.index(begin.date()) if begin.date() in days else 0)
-        day.pack(side="left", padx=(0, self.px(8)))
+        day.pack(side="left", padx=(0, self.px(12)))
         boxes = []
-        for text, value, top in (("", begin.hour, 23), (":", begin.minute, 59), ("부터   ", end.hour, 23), (":", end.minute, 59)):
-            self.label(row, text).pack(side="left", padx=self.px(2))
-            box = ttk.Spinbox(row, from_=0, to=top, width=3, format="%02.0f", wrap=True)
+        for text, value, top in (("", begin.hour, 23), (":", begin.minute, 59), ("부터", end.hour, 23), (":", end.minute, 59)):
+            self.label(row, text, 15).pack(side="left", padx=self.px(4 if text != "부터" else 10))
+            box = ttk.Spinbox(row, from_=0, to=top, width=3, format="%02.0f", wrap=True, font=self.f(15))
             box.set(f"{value:02d}")
             box.pack(side="left")
             boxes.append(box)
-        self.label(row, "까지").pack(side="left", padx=self.px(2))
+        self.label(row, "까지", 15).pack(side="left", padx=(self.px(10), 0))
+        self.rule(card)
         still = tk.BooleanVar(win, to_now)
 
         def lock():
             for box in boxes[2:]:
                 box.config(state="disabled" if still.get() else "normal")
-        ttk.Checkbutton(win, text="지금까지 (아직 쓰는 중)", variable=still, command=lock).pack(anchor="w")
+
+        def flip():
+            still.set(not still.get())
+            show(still.get())
+            lock()
+        show = self.switch(card, "지금까지 (아직 쓰는 중)", flip)
+        show(to_now)
+        self.round_off(card)
         lock()
-        error = self.label(win, "", 9, RED)
-        error.pack(anchor="w", pady=(self.px(6), 0))
+        error = self.label(win, "", 13, RED)
+        error.pack(anchor="w", pady=(self.px(8), self.px(4)))
 
         def done():
             try:
@@ -511,13 +717,11 @@ class App(tk.Tk):
                 return
             win.destroy()
             self.set_start(span)
-        foot = ttk.Frame(win)
-        foot.pack(fill="x", pady=(self.px(8), 0))
-        ttk.Button(foot, text="취소", command=win.destroy).pack(side="right")
-        ttk.Button(foot, text="이 시간으로 검사", command=done, default="active").pack(side="right", padx=self.px(6))
-        win.bind("<Return>", lambda e: done())
+        self.pill(win, "이 시간으로 검사", done, 400, 48).pack(fill="x")
+        self.link(win, "취소", win.destroy).pack(pady=(self.px(4), 0))
         win.bind("<Escape>", lambda e: win.destroy())
         win.grab_set()
+        self.day_box = day
         return win, boxes, still, done
 
     def set_start(self, t):
@@ -529,77 +733,112 @@ class App(tk.Tk):
     def waiting(self, title, sub, steps=()):
         """기다리는 화면. steps가 있으면 지금 어느 단계인지 보여준다. 단계는 at()으로 바꾼다."""
         self.view, self.now = "waiting", (0, "", 0.0)
-        box = self.wait_box = ttk.Frame(self.page())
-        box.place(relx=0.5, rely=0.44, anchor="center")
-        top = ttk.Frame(box)
-        top.pack(anchor="w")
-        ttk.Label(top, image=self.picture(self.px(48))).pack(side="left", padx=(0, self.px(14)))
-        words = ttk.Frame(top)
-        words.pack(side="left")
-        self.label(words, title, 14, INK, True).pack(anchor="w")
-        self.label(words, sub, 10, SUB).pack(anchor="w", pady=(self.px(2), 0))
-        self.status.config(text=title)
+        page = self.page()
+        box = self.wait_box = tk.Frame(page, bg=BG)
+        box.place(relx=0.5, rely=0.48, anchor="center")
+        tk.Label(box, image=self.picture(self.px(96)), bg=BG, bd=0).pack()
+        self.label(box, title, 25, INK, True).pack(pady=(self.px(14), 0))
+        self.label(box, sub, 15, SUB).pack(pady=(self.px(2), self.px(18)))
         self.rows = []
         if not steps:
             return
-        w, h = self.px(520), self.px(4)
-        bar = tk.Canvas(box, width=w, height=h, bg="#D9D9D9", highlightthickness=0)
-        bar.pack(anchor="w", pady=(self.px(18), self.px(14)))
-        fill = bar.create_rectangle(0, 0, 0, h, fill=BLUE, width=0)
-        for text in steps:
-            line = ttk.Frame(box)
-            line.pack(anchor="w", pady=self.px(3))
-            icon = ttk.Label(line, image=self.icons["wait"])
-            icon.pack(side="left", padx=(0, self.px(10)))
-            name = self.label(line, text, 10, SUB)
+        card = self.card(box)
+        card.pack()
+        tk.Frame(card, bg=CARD, width=self.px(480), height=0).pack()         # 글이 바뀌어도 너비가 흔들리지 않게
+        for n, text in enumerate(steps):
+            if n:
+                tk.Frame(card, bg=LINE, height=1).pack(fill="x", padx=(self.px(52), 0))
+            line = tk.Frame(card, bg=CARD, height=self.px(48))
+            line.pack(fill="x")
+            line.pack_propagate(False)
+            icon = tk.Label(line, image=self.icons["wait"], bg=CARD, bd=0)
+            icon.pack(side="left", padx=(self.px(18), self.px(14)))
+            name = self.label(line, text, 15, SUB)
             name.pack(side="left")
-            more = self.label(line, "", 9, SUB)
-            more.pack(side="left", padx=(self.px(10), 0))
+            more = self.label(line, "", 13, SUB)
+            more.pack(side="right", padx=(0, self.px(18)))
             self.rows.append((icon, name, more))
+        self.round_off(card)
 
-        def tick(turn=0, shown=0.0):
-            if not bar.winfo_exists():
+        def tick(turn=0):
+            if not card.winfo_exists():
                 return
-            step, what, part = self.now
-            goal = min(1.0, (step + part) / len(steps))
-            shown += (goal - shown) * .18                # 뚝뚝 끊기지 않게 따라간다
-            bar.coords(fill, 0, 0, w * shown, h)
+            step, what, _ = self.now
             for n, (icon, name, more) in enumerate(self.rows):
                 state = "done" if n < step else self.spin[turn // 2 % len(self.spin)] if n == step else "wait"
                 icon.config(image=self.icons[state])
-                name.config(foreground=SUB if n > step else INK)
-                more.config(text=shorten(what, self.px(280), self.font.measure) if n == step else "")
-            bar.after(40, tick, turn + 1, shown)
+                name.config(fg=SUB if n > step else INK)
+                more.config(text=shorten(what, self.px(190), self.f(13).measure) if n == step else "")
+            card.after(40, tick, turn + 1)
         tick()
 
+    def ring(self, parent):
+        """원형 진행 표시. 돌려주는 함수에 0~1을 넣으면 그만큼 차오른다.
+        미리 칠할 점을 각도 순서로 정리해 두고, 새로 지나간 점만 칠해서 부드럽고 빠르다."""
+        n, thick = self.px(210), self.px(14)
+        r, c = (n - thick) / 2 - 1, n / 2
+        if "ring" not in self.shapes:
+            dots, base = [], []
+            for y in range(n):
+                row = []
+                for x in range(n):
+                    dx, dy = x + .5 - c, y + .5 - c
+                    a = max(0.0, min(1.0, thick / 2 + .5 - abs(math.hypot(dx, dy) - r)))
+                    color = tuple(b + (g - b) * a for b, g in zip(rgb(BG), rgb("#DFDFE6")))
+                    row.append(color)
+                    if a > 0:
+                        blue = "#%02x%02x%02x" % tuple(round(b + (g - b) * a) for b, g in zip(rgb(BG), rgb(BLUE)))
+                        dots.append((math.atan2(dx, -dy) % (2 * math.pi) / (2 * math.pi), x, y, blue))
+                base.append(row)
+            self.shapes["ring"] = sorted(dots), base
+        dots, base = self.shapes["ring"]
+        pic = self.photo(base)
+        area = tk.Canvas(parent, width=n, height=n, bg=BG, highlightthickness=0)
+        area.create_image(0, 0, image=pic, anchor="nw")
+        area.pic, at = pic, [0]
+        area.number = area.create_text(c, c - self.px(8), text="", font=self.f(50, True), fill=INK)
+        area.total = area.create_text(c, c + self.px(36), text="", font=self.f(15), fill=SUB)
+
+        def show(part):
+            while at[0] < len(dots) and dots[at[0]][0] <= part:
+                _, x, y, blue = dots[at[0]]
+                pic.put(blue, to=(x, y))
+                at[0] += 1
+        return area, show
+
     def deleting(self, chosen):
-        """지우는 화면. 표의 항목이 하나씩 '지움'으로 바뀐다. 실제로 지운 일이 self.events로 온다."""
+        """지우는 화면. 목록의 항목이 하나씩 '지움'으로 바뀐다. 실제로 지운 일이 self.events로 온다."""
         self.view, self.events = "deleting", queue.Queue()
         page = self.page()
-        page.config(padding=(self.px(14), self.px(12)))
-        top = ttk.Frame(page)
-        top.pack(fill="x")
-        title = self.label(top, "켜져 있는 프로그램을 닫고 있어요", 14, INK, True)
-        title.pack(side="left")
-        number = self.label(top, "", 14, BLUE, True)
-        number.pack(side="right")
-        bar = tk.Canvas(page, height=self.px(8), bg="#D9D9D9", highlightthickness=0)
-        bar.pack(fill="x", pady=(self.px(10), self.px(12)))
-        fill = bar.create_rectangle(0, 0, 0, self.px(8), fill=BLUE, width=0)
-        self.label(page, "끝날 때까지 PC를 끄지 마세요", 9, SUB).pack(side="bottom", anchor="w", pady=(self.px(8), 0))
-        table = self.make_table(page, (("state", "진행", 130, False), ("where", "종류", 130, True)), "지우는 항목", 560)
-        table.tag_configure("wait", foreground="#8A8A8A")
-        table.tag_configure("now", foreground=INK, background="#E5F1FB")
-        table.tag_configure("done", foreground=INK)
-        table.tag_configure("bad", foreground=RED)
-        kinds = dict(GROUPS)
-        lines = [table.insert("", "end", text=" " + shorten(it.title, self.px(500), self.font.measure), image=self.line_icons["wait"],
-                              values=("기다리는 중", kinds.get(it.group, it.group)), tags=("wait",)) for it in chosen]
-        self.lines_now = table, lines
-        self.status.config(text="정리하고 있어요")
+        self.brand(page).pack(anchor="w", padx=self.px(24), pady=(self.px(16), self.px(8)))
+        both = tk.Frame(page, bg=BG)
+        both.pack(fill="both", expand=True, padx=self.px(40), pady=(0, self.px(28)))
+        left = tk.Frame(both, bg=BG, width=self.px(330))
+        left.pack(side="left", fill="y")
+        left.pack_propagate(False)
+        mid = tk.Frame(left, bg=BG)
+        mid.place(relx=.45, rely=.46, anchor="center")
+        area, show = self.ring(mid)
+        area.pack()
+        title = self.label(mid, "프로그램을 닫고 있어요", 21, INK, True)
+        title.pack(pady=(self.px(20), 0))
+        self.label(mid, "끝날 때까지 PC를 끄지 마세요", 14, SUB).pack(pady=(self.px(3), 0))
+        area.itemconfig(area.number, text="0")
+        area.itemconfig(area.total, text=f"{len(chosen)}개 중")
+        sheet = Sheet(self, both)
+        sheet.wrap.pack(side="left", fill="both", expand=True, pady=(self.px(20), 0))
+        sheet.set([("", [{"key": n, "icon": self.icons["wait"], "title": it.title, "right": "기다리는 중", "fg": SUB}
+                         for n, it in enumerate(chosen)])])
+        self.states = {n: "기다리는 중" for n in range(len(chosen))}
+
+        def mark(n, text, icon, tone):
+            self.states[n] = text
+            row = sheet.sections[0][1][n]
+            row.update(icon=icon, right=text, tone=tone, fg=INK)          # 창 크기가 바뀌어 다시 그려도 그대로이게
+            sheet.change(n, icon, text, tone, INK)
 
         def tick(turn=0, shown=0.0, goal=0.0, now=-1):
-            if not bar.winfo_exists():
+            if not area.winfo_exists():
                 return
             while True:
                 try:
@@ -608,24 +847,21 @@ class App(tk.Tk):
                     break
                 if what == "start":
                     now = n
-                    table.item(lines[n], tags=("now",))
-                    table.set(lines[n], "state", "지우는 중")
-                    table.see(lines[n])
+                    mark(n, "지우는 중", self.icons[self.spin[0]], BLUE)
+                    sheet.see(n)
                     title.config(text="하나씩 지우고 있어요")
-                    number.config(text=f"{n} / {len(lines)}")
                 elif what == "end":
-                    now, goal = -1, .85 * (n + 1) / len(lines)
-                    table.item(lines[n], image=self.line_icons["fail" if error else "done"], tags=("bad" if error else "done",))
-                    table.set(lines[n], "state", "못 지움" if error else "지움")
-                    number.config(text=f"{n + 1} / {len(lines)}")
+                    now, goal = -1, .9 * (n + 1) / len(chosen)
+                    mark(n, "못 지움" if error else "지움", self.icons["fail" if error else "done"], RED if error else GREEN)
+                    area.itemconfig(area.number, text=str(n + 1))
                 else:
-                    goal = max(goal, .85 + .15 * n)
-                    title.config(text="정말 사라졌는지 다시 검사하고 있어요")
+                    goal = max(goal, .9 + .1 * n)
+                    title.config(text="사라졌는지 확인해요")
             if now >= 0:
-                table.item(lines[now], image=self.line_icons[self.spin[turn // 2 % len(self.spin)]])
-            shown += (goal - shown) * .25
-            bar.coords(fill, 0, 0, bar.winfo_width() * shown, self.px(8))
-            bar.after(40, tick, turn + 1, shown, goal, now)
+                sheet.change(now, self.icons[self.spin[turn // 2 % len(self.spin)]])
+            shown = goal if goal - shown < .002 else shown + (goal - shown) * .25
+            show(shown)
+            area.after(40, tick, turn + 1, shown, goal, now)
         tick()
 
     def at(self, step, what="", part=0.0):
@@ -634,107 +870,140 @@ class App(tk.Tk):
 
     # ------------------------------------------------ 2. 결과 화면
 
-    def notice(self, parent, text, button="", command=None):
-        """표 위의 노란 알림 줄."""
-        line = tk.Frame(parent, bg=NOTE)
-        line.pack(fill="x", pady=(0, self.px(5)))
-        if command:
-            ttk.Button(line, text=button, command=command).pack(side="right", padx=self.px(8), pady=self.px(4))
-        word = tk.Label(line, text=text, bg=NOTE, fg="#3B2F00", justify="left", anchor="w", font=(FONT, 9))
-        word.pack(side="left", fill="x", expand=True, padx=self.px(10), pady=self.px(5))
-        word.bind("<Configure>", lambda e: word.config(wraplength=max(self.px(200), e.width - self.px(8))))
-
     def results(self, found):
         items, problems, status = found
         self.items, self.problems = items, problems
         self.kind_, self.state_, self.view = "", "", "results"
         page = self.page()
-        page.config(padding=(self.px(10), self.px(8)))
-        self.status.config(text=f"{len(items)}개 찾음 · {status}")
+        self.side(page).pack(side="left", fill="y", padx=(self.px(20), self.px(22)), pady=(self.px(16), self.px(12)))
+        main = tk.Frame(page, bg=BG)
+        main.pack(side="left", fill="both", expand=True, padx=(0, self.px(14)), pady=(self.px(16), 0))
 
-        when = ttk.Frame(page)
-        when.pack(fill="x", pady=(0, self.px(6)))
-        self.label(when, "검사한 시간: " + span_text(self.start), bold=True).pack(side="left", padx=(0, self.px(12)))
-        picked = tk.StringVar(page, next((n for n, t in self.points.items() if same_span(t, self.start)), ""))
-        for name, text in STARTS:
-            if name in self.points:
-                t = self.points[name]
-                ttk.Radiobutton(when, text=f"{text} {core.when(t).removeprefix('오늘 ')}", value=name, variable=picked,
-                                command=lambda t=t: self.set_start(t)).pack(side="left", padx=(0, self.px(8)))
-        self.picked = picked                # 변수가 먼저 사라지면 선택 표시가 풀린다
+        self.label(main, f"흔적 {len(items)}개를 찾았어요" if items else "남은 흔적이 없어요", 25, INK, True).pack(anchor="w")
+        self.label(main, status, 13, SUB).pack(anchor="w", pady=(self.px(1), self.px(12)))
+        self.notices(main, problems)
 
-        if self.open_:
-            self.notice(page, ", ".join(core.APPS[x] for x in self.open_) + ": 켜져 있어 로그인과 기록을 아직 못 봤어요",
-                        "닫고 마저 검사", self.close_and_search)
-        if not self.start_found:
-            self.notice(page, "시작 시각을 자동으로 찾지 못해 1시간 전으로 넣었어요. '시간 정하기'로 바꿔주세요")
-        elif time.time() - self.start > 24 * 3600:
-            self.notice(page, "시작 시각이 하루보다 전이라 앞사람 흔적이 섞였을 수 있어요. '시간 정하기'로 바꿔주세요")
-        elif "깨움" in self.points and self.start < self.points["깨움"] - 1:
-            self.notice(page, "켜져 있던 PC를 깨워서 쓰기 시작했다면 '절전 해제'를 고르세요. 앞사람 흔적이 섞이지 않아요")
-        if core.until_of(self.start) < core.FOREVER:
-            self.notice(page, "클립보드나 실행 기록처럼 시각이 안 남는 것은 시간과 상관없이 보여요. 체크를 확인해주세요")
-        if problems:
-            self.notice(page, "검사 못 한 부분: " + " / ".join(problems[:4]))
+        tools = tk.Frame(main, bg=BG)
+        tools.pack(fill="x", padx=(0, self.px(10)), pady=(0, self.px(12)))
+        self.tabs = self.segments(tools, STATES, lambda v: self.filter("state_", v))
+        self.link(tools, "선택 해제", lambda: self.select(False), 14).pack(side="right")
+        self.link(tools, "전체 선택", lambda: self.select(True), 14).pack(side="right")
 
-        tools = ttk.Frame(page)
-        tools.pack(fill="x", pady=(0, self.px(6)))
-        self.combos = {}
-        for name, title, options in (("kind_", "종류", GROUPS), ("state_", "상태", STATES)):
-            self.label(tools, title).pack(side="left", padx=(0, self.px(4)))
-            box = ttk.Combobox(tools, state="readonly", width=16)
-            box.pack(side="left", padx=(0, self.px(14)))
-            box.bind("<<ComboboxSelected>>", lambda e, n=name, b=box, o=options: (
-                b.selection_clear(), self.filter(n, o[b.current()][0])))
-            self.combos[name] = box, options
-        ttk.Button(tools, text="선택 해제", command=lambda: self.select(False)).pack(side="right")
-        ttk.Button(tools, text="전체 선택", command=lambda: self.select(True)).pack(side="right", padx=self.px(6))
-
-        foot = ttk.Frame(page)
-        foot.pack(side="bottom", fill="x", pady=(self.px(8), 0))
-        self.go = ttk.Button(foot, text="", style="Go.TButton", command=self.confirm)
+        foot = tk.Frame(main, bg=BG)
+        foot.pack(side="bottom", fill="x", padx=(0, self.px(10)), pady=(self.px(10), self.px(14)))
+        self.go = self.pill(foot, "", self.confirm)
         self.go.pack(side="right")
-        self.hidden = self.label(foot, "", 10, SUB)
-        self.hidden.pack(side="left")
+        self.hidden = self.label(foot, "", 14, SUB)
+        self.hidden.pack(side="left", padx=(self.px(8), self.px(4)))
+        self.link(foot, "다시 검사", lambda: self.search([]), 14).pack(side="left")
 
-        more = tk.Frame(page, bg="#FFFFFF", height=self.px(88), highlightthickness=1, highlightbackground="#D0D0D0")
-        more.pack(side="bottom", fill="x", pady=(self.px(8), 0))
-        more.pack_propagate(False)
-        self.detail_name = tk.Label(more, bg="#FFFFFF", fg=INK, anchor="w", font=(FONT, 10, "bold"))
-        self.detail_name.pack(fill="x", padx=self.px(12), pady=(self.px(8), 0))
-        self.detail = tk.Label(more, bg="#FFFFFF", fg="#3C3C3C", anchor="nw", justify="left", font=(FONT, 10))
-        self.detail.pack(fill="both", expand=True, padx=self.px(12), pady=(self.px(2), self.px(4)))
-        self.detail.bind("<Configure>", lambda e: self.detail.config(wraplength=max(self.px(200), e.width - self.px(8))))
-
-        self.table = self.make_table(page, (("level", "상태", 64, False), ("by", "판단", 56, False),
-                                            ("why", "이유", 400, True)), "지울 항목", 320)
-        if not any(i.action == "file" for i in items):        # 파일이 없으면 빈 칸을 보여주지 않는다
-            self.table.config(displaycolumns=("level", "why"))
-        self.table.tag_configure(core.KEEP, foreground=SUB)
-        self.table.tag_configure("group", font=(FONT, 10, "bold"))
-        self.table.bind("<Button-1>", self.click)
-        self.table.bind("<Double-1>", self.double)
-        self.table.bind("<space>", self.space)
-        self.table.bind("<<TreeviewSelect>>", self.describe)
-        self.fitted = None
-        self.table.bind("<Configure>", lambda e: self.after_idle(self.fit))
-        self.table.bind("<ButtonRelease-1>", lambda e: self.after_idle(self.fit))      # 칸 너비를 바꿨을 때
+        self.sheet = Sheet(self, main, self.toggle)
+        self.sheet.wrap.pack(fill="both", expand=True)
         self.fill()
+        self.offer_update()
 
-    def make_table(self, page, columns, first, width):
-        wrap = ttk.Frame(page)
-        wrap.pack(fill="both", expand=True)
-        table = ttk.Treeview(wrap, columns=[c[0] for c in columns], show="tree headings", selectmode="browse")
-        table.heading("#0", text=first, anchor="w")
-        table.column("#0", width=self.px(width), stretch=False)
-        for name, text, size, stretch in columns:
-            table.heading(name, text=text, anchor="w")
-            table.column(name, width=self.px(size), stretch=stretch)
-        bar = ttk.Scrollbar(wrap, command=table.yview)
-        table.config(yscrollcommand=bar.set)
-        bar.pack(side="right", fill="y")
-        table.pack(side="left", fill="both", expand=True)
-        return table
+    def side(self, page):
+        """왼쪽: 로고, 종류, 내가 쓴 시간, 스위치."""
+        w = 246
+        side = tk.Frame(page, bg=BG, width=self.px(w))
+        side.pack_propagate(False)
+        self.brand(side).pack(anchor="w", padx=self.px(4), pady=(0, self.px(14)))
+        self.menu = tk.Canvas(side, width=self.px(w), height=self.px(42 * len(GROUPS)), bg=BG, highlightthickness=0, takefocus=1,
+                              cursor="hand2")
+        self.menu.pack(anchor="w")
+        self.menu.bind("<Button-1>", lambda e: self.filter("kind_", GROUPS[min(len(GROUPS) - 1, max(0, e.y // self.px(42)))][0]))
+        for key, by in (("<Up>", -1), ("<Down>", 1)):
+            self.menu.bind(key, lambda e, by=by: self.filter("kind_", self.next_of(GROUPS, self.kind_, by)))
+
+        self.label(side, "내가 쓴 시간", 13, SUB).pack(anchor="w", padx=self.px(14), pady=(self.px(16), self.px(5)))
+        card = self.card(side)
+        card.pack(fill="x")
+        choices = [(text, core.when(self.points[n]).removeprefix("오늘 "), self.points[n]) for n, text in STARTS if n in self.points]
+        if not any(same_span(t, self.start) for _, _, t in choices):
+            a, b = core.when(self.start).removeprefix("오늘 "), core.until_of(self.start)
+            choices.append(("정한 시간", a + "~" + ("" if b == core.FOREVER else core.when(b).split()[1]), self.start))
+        self.picks = []
+        for text, when, t in choices:
+            on = same_span(t, self.start)
+            line = tk.Frame(card, bg=CARD, cursor="hand2")
+            line.pack(fill="x")
+            word = self.label(line, text, 15, BLUE if on else INK, on)
+            word.pack(side="left", padx=self.px(14), pady=self.px(9))
+            clock = self.label(line, when + ("" if "~" in when else "부터"), 14, BLUE if on else SUB)
+            clock.pack(side="right", padx=self.px(14))
+            for widget in (line, word, clock):
+                widget.bind("<Button-1>", lambda e, t=t: self.set_start(t))
+            self.rule(card)
+            self.picks.append((text, on))
+        self.link(card, "시간 정하기", self.change_start).pack(anchor="w", padx=self.px(5), pady=self.px(2))
+        self.round_off(card)
+
+        card = self.card(side)
+        card.pack(fill="x", pady=(self.px(16), 0))
+        self.ai_switch = self.switch(card, "AI 판단", self.toggle_ai)
+        self.ai_switch(self.use_ai)
+        self.rule(card)
+        self.auto_switch = self.switch(card, "자동 실행", self.toggle_auto)
+        self.auto_switch(startup.is_on())
+        self.round_off(card)
+        self.news_box = tk.Frame(side, bg=BG)
+        self.news_box.pack(anchor="w", padx=self.px(8), pady=(self.px(6), 0))
+        self.label(self.news_box, f"버전 {update.BUILD}" if update.BUILD else "직접 만든 버전", 12, SUB).pack(side="left", padx=(self.px(6), 0))
+        return side
+
+    @staticmethod
+    def next_of(options, value, by):
+        values = [v for v, _ in options]
+        return values[max(0, min(len(values) - 1, values.index(value) + by))]
+
+    def notices(self, main, problems):
+        """목록 위의 노란 알림."""
+        lines = []
+        if self.open_:
+            lines.append((", ".join(core.APPS[x] for x in self.open_) + ": 켜져 있어 로그인과 기록을 아직 못 봤어요", "닫고 검사", self.close_and_search))
+        if not self.start_found:
+            lines.append(("시작 시각을 찾지 못해 1시간 전으로 넣었어요. '시간 정하기'로 바꿔주세요", "", None))
+        elif time.time() - self.start > 24 * 3600:
+            lines.append(("시작 시각이 하루보다 전이라 앞사람 흔적이 섞였을 수 있어요. '시간 정하기'로 바꿔주세요", "", None))
+        elif "깨움" in self.points and self.start < self.points["깨움"] - 1:
+            lines.append(("켜져 있던 PC를 깨워서 쓰기 시작했다면 왼쪽에서 '절전 해제'를 고르세요", "", None))
+        if core.until_of(self.start) < core.FOREVER:
+            lines.append(("클립보드나 실행 기록은 시각이 안 남아서 시간과 상관없이 보여요. 체크를 확인해주세요", "", None))
+        if problems:
+            lines.append(("검사 못 한 부분: " + " / ".join(problems[:3]), "", None))
+        if not lines:
+            return
+        card = self.card(main, NOTE)
+        card.pack(fill="x", padx=(0, self.px(10)), pady=(0, self.px(12)))
+        for n, (text, button, command) in enumerate(lines):
+            row = tk.Frame(card, bg=NOTE)
+            row.pack(fill="x", padx=self.px(8), pady=(self.px(6) if n == 0 else 0, self.px(6)))
+            if command:
+                self.link(row, button, command, 14).pack(side="right")
+            word = self.label(row, text, 13, "#4A3A00", anchor="w")
+            word.pack(side="left", fill="x", expand=True, padx=(self.px(8), self.px(4)))
+            word.bind("<Configure>", lambda e, word=word: word.config(wraplength=max(self.px(200), e.width - self.px(4))))
+        self.round_off(card)
+
+    def segments(self, parent, options, pick):
+        """나란히 붙은 선택 단추. 돌려주는 함수에 값을 넣으면 그 칸이 켜진다."""
+        one, h, gap = self.px(80), self.px(34), self.px(2)
+        w = one * len(options) + gap * 2
+        bar = tk.Canvas(parent, width=w, height=h, bg=BG, highlightthickness=0, takefocus=1, cursor="hand2")
+        bar.pack(side="left")
+        bar.bind("<Button-1>", lambda e: pick(options[min(len(options) - 1, max(0, (e.x - gap) // one))][0]))
+        for key, by in (("<Left>", -1), ("<Right>", 1)):
+            bar.bind(key, lambda e, by=by: pick(self.next_of(options, self.state_, by)))
+
+        def show(value):
+            bar.delete("all")
+            bar.create_image(0, 0, image=self.rounded(w, h, self.px(9), "#E3E3E9", BG), anchor="nw")
+            for n, (v, text) in enumerate(options):
+                x = gap + one * n
+                if v == value:
+                    bar.create_image(x, gap, image=self.rounded(one, h - gap * 2, self.px(7), CARD, "#E3E3E9"), anchor="nw")
+                bar.create_text(x + one / 2, h / 2, text=text, font=self.f(13, v == value), fill=INK)
+        return show
 
     def filter(self, name, value):
         setattr(self, name, value)
@@ -742,41 +1011,23 @@ class App(tk.Tk):
 
     def fill(self):
         """필터에 맞는 항목만 다시 그린다."""
-        self.table.delete(*self.table.get_children())
         self.shown = visible(self.items, self.kind_, self.state_)
-        self.lines = {}
-        order = [core.HIGH, core.MID, core.ASK, core.KEEP]
+        self.lines = {it.id: it for it in self.shown}
+        order, sections = [core.HIGH, core.MID, core.ASK, core.KEEP], []
         for group, name in GROUPS[1:]:
             rows = sorted((i for i in self.shown if i.group == group), key=lambda i: order.index(i.level))
             if rows:
-                parent = self.table.insert("", "end", text=f"{name} ({len(rows)})", open=True, tags=("group",))
-                for it in rows:
-                    by = ("AI" if it.by_ai else "규칙") if it.action == "file" else ""
-                    line = self.table.insert(parent, "end", text=" " + it.title, image=self.marks[bool(it.checked), it.level],
-                                             values=(it.level, by, first_sentence(it.reason)), tags=(it.level,))
-                    self.lines[line] = it
-        if self.lines:
-            first = next(iter(self.lines))
-            self.table.selection_set(first)
-            self.table.focus(first)
-        else:
-            self.detail_name.config(text="")
-            self.detail.config(text="이 조건에 맞는 항목이 없어요" if self.items else "남은 흔적이 없어요. 가셔도 돼요.")
-        self.fitted = None
-        self.fit()
+                sections.append((name, [self.line_of(i) for i in rows]))
+        if not sections:
+            sections = [("", [{"key": "", "icon": self.icons["done"], "title": "이 조건에 맞는 항목이 없어요" if self.items
+                               else "남은 흔적이 없어요. 가셔도 돼요"}])]
+        self.sheet.set(sections)
         self.count()
 
-    def fit(self):
-        """칸 너비에 맞춰 제목과 이유를 줄인다."""
-        if self.view != "results" or not self.table.winfo_exists():
-            return
-        size = self.table.column("#0", "width"), self.table.column("why", "width")
-        if size == self.fitted:
-            return
-        self.fitted = size
-        for line, it in self.lines.items():
-            self.table.item(line, text=" " + shorten(it.title, size[0] - self.px(92), self.font.measure))
-            self.table.set(line, "why", shorten(first_sentence(it.reason), size[1] - self.px(14), self.font.measure))
+    def line_of(self, it):
+        by = f"{'AI' if it.by_ai else '규칙'} 판단 · {it.data['kind']} · " if it.action == "file" else ""
+        return {"key": it.id, "icon": self.checks[bool(it.checked)], "title": it.title, "sub": by + it.reason,
+                "right": it.level, "tone": TONES[it.level]}
 
     def select(self, on):
         """지금 보이는 항목만 한꺼번에 체크하거나 푼다."""
@@ -799,49 +1050,36 @@ class App(tk.Tk):
             i.checked = on
         self.fill()
 
-    def toggle(self, line):
-        it = self.lines.get(line)
+    def toggle(self, key):
+        it = self.lines.get(key)
         if it:
             it.checked = not it.checked
-            self.table.item(line, image=self.marks[bool(it.checked), it.level])
+            icon = self.checks[bool(it.checked)]
+            self.sheet.change(key, icon)
+            for _, rows in self.sheet.sections:
+                for row in rows:
+                    if row["key"] == key:
+                        row["icon"] = icon              # 창 크기가 바뀌어 다시 그려도 그대로이게
             self.count()
-
-    def click(self, event):
-        """체크 상자를 누르면 바로 바뀌고, 줄을 누르면 설명만 보인다."""
-        if "image" in str(self.table.identify_element(event.x, event.y)):
-            self.toggle(self.table.identify_row(event.y))
-
-    def double(self, event):
-        line = self.table.identify_row(event.y)
-        if line in self.lines:
-            self.toggle(line)
-            return "break"
-
-    def space(self, _=None):
-        for line in self.table.selection():
-            self.toggle(line)
-        return "break"
-
-    def describe(self, _=None):
-        it = next((self.lines[x] for x in self.table.selection() if x in self.lines), None)
-        if it:
-            note = f"{'AI' if it.by_ai else '규칙'} 판단: {it.data['kind']}. " if it.action == "file" else ""
-            self.detail_name.config(text=it.title)
-            self.detail.config(text=note + it.reason)
 
     def count(self):
         n = sum(i.checked for i in self.items)
-        self.go.config(text=f"선택한 {n}개 정리" if n else "선택한 것이 없어요", state="normal" if n else "disabled")
+        self.go.turn(f"{n}개 정리" if n else "선택한 것이 없어요", n > 0)
         # 필터로 가려진 것도 체크돼 있으면 지워진다. 모르고 지우지 않게 알려준다
         ids = {i.id for i in self.shown}
         away = sum(i.checked and i.id not in ids for i in self.items)
-        self.hidden.config(text=f"전체 {len(self.items)}개 중 {n}개 선택"
-                           + (f" (지금 안 보이는 {away}개 포함)" if away else ""))
-        for name, (box, options) in self.combos.items():
-            totals = [len(visible(self.items, v, self.state_) if name == "kind_" else visible(self.items, self.kind_, v))
-                      for v, _ in options]
-            box.config(values=[f"{text} ({total})" for (_, text), total in zip(options, totals)])
-            box.current([v for v, _ in options].index(getattr(self, name)))
+        self.hidden.config(text=f"{len(self.items)}개 중 {n}개 선택" + (f" (안 보이는 {away}개 포함)" if away else ""))
+        self.tabs(self.state_)
+        self.menu.delete("all")
+        w, h = int(self.menu["width"]), self.px(42)
+        for n, (value, text) in enumerate(GROUPS):
+            on, y = value == self.kind_, h * n
+            if on:
+                self.menu.create_image(0, y, image=self.rounded(w, h, self.px(10), BLUE, BG), anchor="nw")
+            color = "#FFFFFF" if on else INK
+            self.menu.create_text(self.px(14), y + h / 2, text=text, anchor="w", font=self.f(15, on), fill=color)
+            self.menu.create_text(w - self.px(14), y + h / 2, text=str(len(visible(self.items, value, self.state_))), anchor="e",
+                                  font=self.f(14), fill=color)
 
     # ------------------------------------------------ 3. 삭제와 재검사
 
@@ -888,33 +1126,58 @@ class App(tk.Tk):
         self.view = "done"
         skipped = sum(not i.checked for i in self.items)
         page = self.page()
-        page.config(padding=(self.px(14), self.px(12)))
+        self.brand(page).place(x=self.px(24), y=self.px(16))
         good = not failed and not problems
-        self.label(page, "정리 끝, 가셔도 돼요" if good else "확인이 필요한 것이 있어요", 14,
-                   GREEN if good else RED, True).pack(anchor="w")
-        lines = [f"{len(results)}개 중 {len(results) - len(failed)}개를 지웠고, "
-                 + ("다시 검사해서 사라진 것을 확인했어요." if good else "아래 표의 항목은 직접 확인해주세요.")]
-        if skipped:
-            lines.append(f"체크하지 않은 {skipped}개는 그대로 두었어요.")
+        box = tk.Frame(page, bg=BG)
+        box.place(relx=0.5, rely=0.51, anchor="center")
+        tk.Label(box, image=self.big_mark(good), bg=BG, bd=0).pack()
+        self.label(box, "정리 끝, 가셔도 돼요" if good else "확인이 필요한 것이 있어요", 29, INK, True).pack(pady=(self.px(16), 0))
+        self.label(box, "다시 검사해서 사라진 것을 확인했어요" if good else "아래 항목은 직접 확인해주세요", 15, SUB).pack(
+            pady=(self.px(2), self.px(18)))
+        w = 440
+        if not good:
+            why = tk.Frame(box, bg=BG, width=self.px(w + 60), height=self.px(170))
+            why.pack(pady=(0, self.px(12)))
+            why.pack_propagate(False)
+            sheet = Sheet(self, why)
+            sheet.wrap.pack(fill="both", expand=True)
+            sheet.set([("", [{"key": n, "icon": self.icons["fail"], "title": title, "sub": text}
+                             for n, (title, text) in enumerate(failed + [("검사", p) for p in problems])])])
+        card = self.card(box)
+        card.pack()
+        facts = [("지운 항목", f"{len(results) - len(failed)}개"), ("그대로 둔 항목", f"{skipped}개")]
+        if failed:
+            facts.append(("못 지운 항목", f"{len(failed)}개"))
         if in_use:
-            lines.append(f"다른 프로그램이 쓰고 있는 임시 파일 {in_use}개는 지울 수 없어 남겼어요.")
-        self.label(page, "\n".join(lines)).pack(anchor="w", pady=(self.px(4), self.px(10)))
-        foot = ttk.Frame(page)
-        foot.pack(side="bottom", fill="x", pady=(self.px(10), 0))
-        self.label(foot, "이제 PC를 끌까요?" if good else "확인한 뒤에 PC를 꺼주세요", 11, bold=True).pack(side="left")
-        ttk.Button(foot, text="끄지 않고 닫기", command=self.destroy).pack(side="right")
-        ttk.Button(foot, text="PC 끄기", style="Go.TButton", command=self.shutdown).pack(side="right", padx=self.px(8))
-        self.label(page, "중요한 계정은 휴대폰에서 '다른 기기 로그아웃'도 해두면 더 안전해요", 9, SUB).pack(
-            side="bottom", anchor="w", pady=(self.px(8), 0))
-        table = self.make_table(page, (("why", "내용", 420, True),), "항목", 400)
-        table.tag_configure("bad", foreground=RED)
-        bad = dict(failed)
-        for title, why in failed + [("검사", p) for p in problems]:
-            table.insert("", "end", text=title, values=(why,), tags=("bad",))
-        for it, _ in results:
-            if it.title not in bad:
-                table.insert("", "end", text=it.title, values=("지움",))
-        self.status.config(text="정리 끝" if good else "확인 필요")
+            facts.append(("쓰는 중이라 남긴 임시 파일", f"{in_use}개"))
+        tk.Frame(card, bg=CARD, width=self.px(w), height=0).pack()
+        for n, (name, value) in enumerate(facts):
+            if n:
+                self.rule(card)
+            line = tk.Frame(card, bg=CARD)
+            line.pack(fill="x")
+            self.label(line, name, 15).pack(side="left", padx=self.px(16), pady=self.px(12))
+            self.label(line, value, 15, INK if n == 0 else SUB, n == 0).pack(side="right", padx=self.px(16))
+        self.round_off(card)
+        self.pill(box, "PC 끄기", self.shutdown, w, 52).pack(pady=(self.px(20), 0))
+        row = tk.Frame(box, bg=BG)
+        row.pack(pady=(self.px(4), self.px(10)))
+        self.link(row, "다시 검사", lambda: self.search([])).pack(side="left", padx=self.px(8))
+        self.link(row, "끄지 않고 닫기", self.destroy).pack(side="left", padx=self.px(8))
+        self.label(box, "중요한 계정은 휴대폰에서 '다른 기기 로그아웃'도 해두면 더 안전해요", 13, SUB).pack()
+
+    def big_mark(self, good):
+        n = self.px(84)
+        c, key = n / 2, ("mark", good)
+        if key not in self.shapes:
+            shapes = [(rgb(BG), lambda x, y: -1), (rgb(GREEN if good else "#D98A00"), round_box(0, 0, n, n, c))]
+            if good:
+                shapes.append((rgb("#FFFFFF"), stroke(((n * .29, n * .52), (n * .43, n * .66), (n * .71, n * .35)), n * .04)))
+            else:
+                shapes += [(rgb("#FFFFFF"), stroke(((c, n * .26), (c, n * .56)), n * .045)),
+                           (rgb("#FFFFFF"), round_box(c - n * .055, n * .66, c + n * .055, n * .77, n * .055))]
+            self.shapes[key] = self.photo(paint(n, n, shapes))
+        return self.shapes[key]
 
     def shutdown(self):
         if sys.platform == "win32" and messagebox.askyesno("PC 끄기", "PC를 끌까요?"):

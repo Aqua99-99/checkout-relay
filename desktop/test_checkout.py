@@ -771,7 +771,7 @@ class CheckoutTest(unittest.TestCase):
         gui.config_ai = {"base_url": "https://example.com/v1", "api_key": "k", "model": "m"}
         gui.waiting, gui.px, gui.wait_box = (lambda *a, **k: None), int, mock.MagicMock()
         out, note = [], mock.MagicMock()
-        gui.label, gui.ai_switch, gui.view = lambda *a, **k: note, lambda on: None, "waiting"
+        gui.label, gui.ai_switch, gui.view, gui.ai_row = lambda *a, **k: note, lambda on: None, "waiting", lambda: None
         said = lambda: note.config.call_args.kwargs["text"]
         with mock.patch.object(app.startup, "save_ai"), mock.patch.object(ai, "ask_ai", return_value={}) as sent, \
                 mock.patch.object(core, "real_env", return_value=self.env):
@@ -1048,18 +1048,25 @@ class CheckoutTest(unittest.TestCase):
                 gui.select(False)
                 gui.select(True)
                 gui.update()
-                self.assertGreater(gui.table.winfo_height(), gui.px(150))      # 표가 눌려 사라지지 않는다
-                self.assertLessEqual(gui.go.winfo_rooty() + gui.go.winfo_height(), gui.winfo_rooty() + gui.winfo_height())
-                line = next(iter(gui.lines))                      # 체크 상자를 진짜로 누른다
-                gui.table.see(line)
+                bottom = gui.winfo_rooty() + gui.winfo_height()
+                self.assertGreater(gui.sheet.c.winfo_height(), gui.px(150))     # 목록이 눌려 사라지지 않는다
+                self.assertLessEqual(gui.go.winfo_rooty() + gui.go.winfo_height(), bottom)
+                self.assertLessEqual(gui.news_box.winfo_rooty() + gui.news_box.winfo_height(), bottom)      # 왼쪽 칸도 안 잘린다
+                self.assertEqual(set(gui.sheet.rows), {i.id for i in items})
+                key = next(iter(gui.sheet.rows))                  # 줄을 진짜로 누른다
+                row, was = gui.sheet.rows[key], gui.lines[key].checked
+                gui.sheet.c.event_generate("<Button-1>", x=gui.px(100), y=int((row["top"] + row["bottom"]) / 2))
                 gui.update()
-                x, y, _, h = gui.table.bbox(line, "#0")
-                spot = next(i for i in range(x, x + gui.px(90)) if "image" in gui.table.identify_element(i, y + h // 2))
-                was = gui.lines[line].checked
-                gui.table.event_generate("<Button-1>", x=spot + 2, y=y + h // 2)
+                self.assertEqual(gui.lines[key].checked, not was)
+                for _ in range(3):                                # 키보드로 옮겨 다니며 고른다
+                    gui.sheet.step(1)
+                spot, was = gui.sheet.spot, gui.lines[gui.sheet.spot].checked
+                gui.sheet.press(spot)
+                self.assertEqual(gui.lines[spot].checked, not was)
+                gui.sheet.wheel(-120)
+                gui.geometry(f"{gui.px(900)}x{gui.px(660)}")
                 gui.update()
-                self.assertEqual(gui.lines[line].checked, not was)
-                self.assertTrue(gui.detail.cget("text"))
+                self.assertEqual(set(gui.sheet.rows), {i.id for i in items})
                 with mock.patch.object(app.startup, "save_ai"):   # AI 스위치
                     before = gui.use_ai
                     gui.toggle_ai()
@@ -1071,8 +1078,7 @@ class CheckoutTest(unittest.TestCase):
                 for _ in range(5):
                     app.time.sleep(0.05)
                     gui.update()
-                table, lines = gui.lines_now
-                self.assertEqual([table.set(x, "state") for x in lines], ["지움", "못 지움", "지우는 중"])
+                self.assertEqual(list(gui.states.values()), ["지움", "못 지움", "지우는 중"])
                 win, boxes, still, done = gui.change_start()       # 시간 고르는 창
                 gui.update()
                 still.set(False)
@@ -1084,10 +1090,12 @@ class CheckoutTest(unittest.TestCase):
                 self.assertTrue(win.winfo_exists())               # 잘못 적으면 닫히지 않고 알려준다
                 boxes[3].delete(0, "end")
                 boxes[3].insert(0, "0")
-                win.children["!frame"].children["!combobox"].current(1)
+                gui.day_box.current(1)
                 done()
                 self.assertFalse(win.winfo_exists())
                 self.assertAlmostEqual(gui.start.until - gui.start, 59.999, 2)
+                gui.finish(([(items[0], None)], ([(items[1].title, "사용 중")], 2), ["시험용 안내"]))
+                gui.update()
                 gui.finish(([(items[0], None)], ([], 0), []))
                 gui.update()
                 self.assertEqual(errors, [])
@@ -1305,10 +1313,6 @@ class CheckoutTest(unittest.TestCase):
 
     def test_table_text_is_never_cut_in_the_middle(self):
         app = self.load_app()
-        for i in self.scan().values():
-            one = app.first_sentence(i.reason)
-            self.assertTrue(i.reason.startswith(one) and one, i.reason)
-        self.assertEqual(app.first_sentence("오늘 10:08에 생긴 거예요. 앞사람 것일 수 있어요."), "오늘 10:08에 생긴 거예요")
         self.assertEqual(app.shorten("가나다라마", 5, len), "가나다라마")
         self.assertEqual(app.shorten("가나다라마바", 4, len), "가나다…")
         self.assertEqual(app.shorten("가나", 0, len), "…")
