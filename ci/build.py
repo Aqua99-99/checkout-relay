@@ -1,4 +1,4 @@
-"""깃허브의 윈도우에서 검사 → 화면 캡처 → exe 만들기 → 켜 보기 → 배포 묶음. 하나라도 실패하면 멈춘다."""
+"""깃허브의 윈도우에서 검사 → 화면 캡처 → exe 만들기 → 켜 보기 → 배포 묶음 → 실제 삭제 검증. 하나라도 실패하면 멈춘다."""
 import ctypes
 import subprocess
 import sys
@@ -41,3 +41,4 @@ if not (shown and alive):
     sys.exit("::error::만든 exe에서 앱 창이 뜨지 않았어요. 배포하지 않아요.")
 print("exe가 켜지고 창이 떴어요")
 step("배포 묶음", "make_upload.py")
+step("진짜 윈도우에서 실제 삭제 검증", str(here.parent / "ci/real_windows.py"))

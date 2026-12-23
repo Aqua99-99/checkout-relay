@@ -58,11 +58,11 @@ def _host(url):
 
 @dataclass
 class Env:
-    """어디를 뒤질지 모아둔 것. 연습 모드에서는 전부 가짜 폴더를 가리킨다."""
+    """어디를 뒤질지 모아둔 것. 자동 검사에서는 시험용 폴더를 가리킨다."""
     browsers: dict            # {"크롬": User Data 폴더}
     kakao: Path               # KakaoTalk 폴더
     folders: dict             # {"다운로드": 폴더}
-    demo: bool = False
+    test: bool = False
     firefox: dict = field(default_factory=dict)   # {"파이어폭스": Profiles 폴더}
     traces: dict = field(default_factory=dict)    # 최근 문서, 임시 파일 폴더
     places: dict = field(default_factory=dict)    # 브라우저 밖의 로그인을 찾을 기준 폴더
@@ -177,7 +177,7 @@ APPS = {"chrome.exe": "크롬", "msedge.exe": "엣지", "whale.exe": "웨일", "
 
 def running_apps(env, exes=None):
     """켜져 있는 프로그램. exes를 주면 그것만, 아니면 브라우저와 카톡을 본다."""
-    if env.demo or sys.platform != "win32":
+    if env.test or sys.platform != "win32":
         return []
     out = _run(["tasklist", "/FO", "CSV", "/NH"]).stdout.lower()
     return [exe for exe in (APPS if exes is None else exes) if f'"{exe.lower()}"' in out]
@@ -896,11 +896,13 @@ def _is_junction(path):
 
 # ---------------------------------------------------------------- 탐색 / 삭제
 
-def scan(env, start, own_dir=None):
-    """돌려주는 값: (항목 목록, 검사하지 못한 것 목록)"""
+def scan(env, start, own_dir=None, skip=()):
+    """돌려주는 값: (항목 목록, 검사하지 못한 것 목록). skip은 켜져 있어 이번에 건너뛸 브라우저 이름."""
     items, problems = [], []
     for finder, roots in ((scan_browser, env.browsers), (scan_firefox, env.firefox)):
         for name, root in roots.items():
+            if name.startswith(tuple(skip)):
+                continue
             try:
                 items += finder(name, root, start)
             except (sqlite3.Error, OSError) as e:

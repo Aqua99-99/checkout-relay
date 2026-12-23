@@ -8,14 +8,14 @@ from pathlib import Path
 
 import ai
 import core
-import demo
+import fake_pc
 
 
 class CheckoutTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "pc"
-        self.env, self.start = demo.make(self.root)
+        self.env, self.start = fake_pc.make(self.root)
         self.built_in, ai.RELAY_URL = ai.RELAY_URL, ""        # 주소를 넣고 빌드해도 검사는 밖으로 요청하지 않는다
         self.addCleanup(setattr, ai, "RELAY_URL", self.built_in)
 
@@ -762,32 +762,46 @@ class CheckoutTest(unittest.TestCase):
         (folder / "config.json").write_text(json.dumps(conf("http://localhost.example.com/v1/")), "utf-8")
         self.assertIsNone(ai.load_config(folder))                 # 키를 평문으로 엉뚱한 곳에 보내지 않는다
 
-    def test_real_mode_tells_what_is_sent_and_can_be_turned_off(self):
-        """화면 없이 앱의 진짜 코드를 돌려, 전환할 때 알려주는지, 끄면 요청이 0건인지 본다."""
-        import importlib
-        import sys
+    def test_scan_starts_at_once_and_ai_can_be_stopped_first(self):
+        """켜면 바로 검사하고, 안내가 보이는 동안 AI를 끄면 요청이 0건인지 본다."""
         from unittest import mock
-
         app = self.load_app()
         gui = app.App.__new__(app.App)
-        gui.demo, gui.busy, gui.use_ai = True, False, True
+        gui.busy, gui.use_ai, gui.start, gui.start_found = False, True, self.start, True
         gui.config_ai = {"base_url": "https://example.com/v1", "api_key": "k", "model": "m"}
-        gui.env, gui.start = self.env, self.start
-        gui.home = gui.waiting = lambda *a: None
-        gui.ai_button = mock.MagicMock()
-        out = []
-        gui.work = lambda job, done: out.append(job())
-        with mock.patch.object(ai, "ask_ai", return_value={}) as sent:
-            app.messagebox.askyesno.return_value = True
-            gui.switch()                                          # 실제 모드로
-            self.assertIn("외부 AI로 보냅니다", app.messagebox.askyesno.call_args[0][1])
-            gui.toggle_ai()                                       # 끄기
+        gui.waiting, gui.px, gui.wait_box = (lambda *a: None), int, mock.MagicMock()
+        notes, buttons, out = [], [], []
+        gui.label = lambda parent, text, *a, **k: (notes.append(text), mock.MagicMock())[1]
+        app.Button = lambda parent, text, command, *a, **k: (buttons.append(command), mock.MagicMock())[1]
+        with mock.patch.object(ai, "ask_ai", return_value={}) as sent, \
+                mock.patch.object(core, "real_env", return_value=self.env):
+            gui.work = lambda job, done: (buttons[-1](), out.append(job()))      # 안내가 뜬 사이에 '끄기'를 누름
             gui.search([])
+            self.assertIn("외부 AI(Google)로 보내요", notes[0])
             self.assertEqual(sent.call_count, 0)
             self.assertIn("밖으로 보낸 것 없음", out[-1][2])
-            gui.toggle_ai()                                       # 다시 켜기
+            gui.use_ai = True
+            when = []
+            sent.side_effect = lambda *a: (when.append(app.time.time()), {})[1]
+            gui.work = lambda job, done: out.append(job())
+            began = app.time.time()
             gui.search([])
-            self.assertGreater(sent.call_count, 0)
+            self.assertGreaterEqual(when[0] - began, 3.9)         # 읽을 시간을 준 뒤에만 보낸다
+
+    def test_open_browser_is_skipped_not_killed(self):
+        items, problems = core.scan(self.env, self.start, skip=["크롬"])
+        titles = " ".join(i.title for i in items)
+        self.assertNotIn("(크롬)", titles)
+        self.assertIn("(웨일)", titles)
+        self.assertEqual(problems, [])
+        self.assertEqual(len(core.scan(self.env, self.start, skip=[])[0]), len(core.scan(self.env, self.start)[0]))
+
+    def test_no_practice_wording_in_product(self):
+        here = Path(__file__).resolve().parent
+        for name in ("app.py", "core.py", "ai.py", "accounts.py", "traces.py", "site/index.html"):
+            text = (here / name).read_text("utf-8")
+            for word in ("연습 모드", "데모", "가짜", "demo"):
+                self.assertNotIn(word, text, name)
 
     # ---- 브라우저 밖의 로그인과 인증 정보
 
@@ -894,11 +908,10 @@ class CheckoutTest(unittest.TestCase):
         accounts.clean("acct_paths", {"paths": [str(link)]})
         self.assertTrue((real / "a.txt").exists())
 
-    def test_shutdown_is_only_explained_in_practice_mode(self):
+    def test_shutdown_always_asks(self):
         source = (Path(__file__).resolve().parent / "app.py").read_text("utf-8")
         body = source[source.index("    def shutdown(self):"):]
-        self.assertLess(body.index("if self.demo:"), body.index('"shutdown", "/s"'))
-        self.assertIn('elif sys.platform == "win32" and messagebox.askyesno', body)
+        self.assertLess(body.index("messagebox.askyesno"), body.index('"shutdown", "/s"'))
 
     @unittest.skipUnless(__import__("sys").platform == "win32", "윈도우에서만")
     def test_real_windows_credential_round_trip(self):
@@ -1005,17 +1018,16 @@ class CheckoutTest(unittest.TestCase):
             self.skipTest("화면을 띄울 수 없는 PC")
         from unittest import mock
         import app
-        with mock.patch.object(app.messagebox, "askyesnocancel", return_value=False):
+        with mock.patch.object(app.messagebox, "askyesnocancel", return_value=False), \
+                mock.patch.object(app.App, "search", lambda self, close: None):
             gui = app.App()
             try:
                 errors = []
                 gui.report_callback_exception = lambda *a: errors.append(a[1])
-                gui.home()
-                gui.update()
                 gui.waiting("찾고 있어요", "잠시만요")
                 gui.update()
                 items = list(self.scan().values())
-                gui.env, gui.start = self.env, self.start
+                gui.env, gui.start, gui.open_ = self.env, self.start, ["chrome.exe", "msedge.exe"]
                 gui.results((items, ["시험용 안내"], "시험"))
                 gui.update()
                 for name, options in (("kind_", app.GROUPS), ("state_", app.STATES)):

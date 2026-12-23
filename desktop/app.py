@@ -1,4 +1,4 @@
-"""체크아웃 - 화면. 실행: python app.py  (항상 연습 모드로 시작한다)"""
+"""체크아웃 - 화면. 켜면 바로 이 PC를 검사한다. 검사만으로는 아무것도 지우지 않는다."""
 import queue
 import subprocess
 import sys
@@ -7,16 +7,15 @@ import time
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
-from tkinter import messagebox
+from tkinter import messagebox, simpledialog
 
 import accounts
 import ai
 import core
-import demo
 import logo
 
 BRAND, BRAND_D, PALE = "#B3202E", "#8C1623", "#F8D9DB"      # 로고와 발표 자료의 빨강
-NIGHT, OK = "#0F1C24", "#1E7A46"                            # 첫 화면 바탕, 정리가 끝났을 때
+NIGHT, OK = "#0F1C24", "#1E7A46"                            # 검사 화면 바탕, 정리가 끝났을 때
 INK, SUB, LINE, BG, CARD = "#0F1C24", "#4A5560", "#DDD8D2", "#F6F5F0", "#FFFFFF"
 LEVELS = {core.HIGH: ("#B3202E", "#FBE9E7"), core.MID: ("#8A5A00", "#FCF1DC"),
           core.ASK: ("#1F5AA6", "#E6EFFA"), core.KEEP: (SUB, "#EDF0EE")}
@@ -93,14 +92,15 @@ class App(tk.Tk):
         w, h = self.px(880), min(self.px(760), self.winfo_screenheight() - self.px(80))
         self.geometry(f"{w}x{h}")
         self.minsize(self.px(720), self.px(600))
-        self.demo, self.busy, self.jobs = True, False, queue.Queue()
+        self.busy, self.jobs = False, queue.Queue()
         self.config_ai = ai.load_config(APP_DIR)
-        self.use_ai = True                  # 연습 모드는 가짜 데이터라 켜고 시작한다
-        self.real_start, self.start_found = core.session_start_info()
+        self.use_ai = True                  # 검사 화면에서 알려주고, 그 자리에서 끌 수 있다
+        self.env, self.start, self.start_found = None, None, True
+        self.open_ = []                     # 켜져 있어서 이번에 건너뛴 브라우저
         self.body = None
         self.bind_all("<MouseWheel>", self.wheel)
         self.after(80, self.poll)
-        self.home()
+        self.search([])
 
     def px(self, n):
         return int(n * self.s)
@@ -125,10 +125,7 @@ class App(tk.Tk):
         tk.Label(bar, image=self.picture(self.px(32)), bg=CARD).pack(
             side="left", padx=(self.px(24), self.px(10)), pady=self.px(10))
         self.label(bar, "체크아웃", 14, bold=True).pack(side="left")
-        text = "연습 모드 · 가짜 데이터" if self.demo else "실제 모드 · 진짜로 지워요"
-        fg, bg = (INK, "#E8E5DE") if self.demo else LEVELS[core.HIGH]
-        tk.Label(bar, text=text, bg=bg, fg=fg, font=(FONT, 10, "bold"), padx=self.px(12), pady=self.px(5)) \
-            .pack(side="right", padx=self.px(24))
+        self.label(bar, "체크한 것만 지워요", 10, SUB).pack(side="right", padx=self.px(24))
         tk.Frame(self.body, bg=LINE, height=1).pack(fill="x")
         return self.body
 
@@ -154,7 +151,7 @@ class App(tk.Tk):
                 self.busy = False
                 if error:
                     messagebox.showerror("문제가 생겼어요", f"{type(error).__name__}: {error}")
-                    self.home()
+                    self.failed()
                 else:
                     done(result)
         except queue.Empty:
@@ -165,136 +162,92 @@ class App(tk.Tk):
         if self.canvas and self.canvas.yview() != (0.0, 1.0):
             self.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
 
-    # ------------------------------------------------ 1. 첫 화면
+    # ------------------------------------------------ 1. 켜자마자 검사
 
-    def home(self):
-        page = self.page()
-        hero = tk.Frame(page, bg=NIGHT)
-        hero.pack(fill="both", expand=True)
-        box = tk.Frame(hero, bg=NIGHT)
+    def failed(self):
+        box = tk.Frame(self.page(), bg=BG)
         box.place(relx=0.5, rely=0.5, anchor="center")
-        tk.Label(box, image=self.picture(self.px(96)), bg=NIGHT).pack(pady=(0, self.px(12)))
-        self.label(box, "다 쓰셨나요?", 34, "#FFFFFF", True).pack()
-        self.label(box, "이 PC에 남은 내 로그인, 기록, 파일을 찾아드릴게요", 13, "#C9C1C0").pack(
-            pady=(self.px(4), self.px(28)))
-        go = Button(box, "퇴실하기", self.begin, 28, padx=self.px(96), pady=self.px(22))
-        go.colors = ("#EC5A5F", "#FF7A7E", NIGHT)
-        go.config(bg="#EC5A5F", fg=NIGHT, highlightbackground="#EC5A5F", highlightcolor="#FFFFFF")
-        go.pack()
-        go.focus_set()
-        self.label(box, "찾기  →  직접 체크  →  삭제  →  다시 검사  →  PC 끄기", 11, "#C9C1C0").pack(
-            pady=(self.px(24), 0))
+        self.label(box, "검사를 끝내지 못했어요", 22, bold=True).pack(pady=self.px(16))
+        Button(box, "다시 검사하기", lambda: self.search([]), 13).pack()
 
-        foot = tk.Frame(page, bg=BG)
-        foot.pack(fill="x", padx=self.px(24), pady=self.px(20))
-        row = tk.Frame(foot, bg=BG)
-        row.pack()
-        self.label(row, "언제부터 쓰셨어요?", 11, bold=True).pack(side="left")
-        start = time.time() - 7200 if self.demo else self.real_start
-        self.when = tk.StringVar(value=datetime.fromtimestamp(start).strftime("%m-%d %H:%M"))
-        tk.Entry(row, textvariable=self.when, width=12, font=(FONT, 12), justify="center",
-                 relief="solid", bd=1, state="disabled" if self.demo else "normal").pack(
-            side="left", padx=self.px(10), ipady=self.px(4))
-        self.label(row, "이후에 생긴 것만 찾아요", 11, SUB).pack(side="left")
-        if not self.demo and not self.start_found:
-            self.label(foot, "시작 시각을 자동으로 찾지 못해 1시간 전으로 넣었어요. 직접 고쳐주세요",
-                       10, LEVELS[core.HIGH][0]).pack(pady=(self.px(8), 0))
+    def outside(self):
+        """파일 정보를 이 PC 밖으로 보내게 되는지."""
+        return bool(self.use_ai and self.config_ai and not ai.is_local(self.config_ai))
 
-        row = tk.Frame(foot, bg=BG)
-        row.pack(pady=(self.px(16), 0))
-        if self.config_ai:
-            self.ai_button = Button(row, self.ai_text(), self.toggle_ai, 10, main=False,
-                                    padx=self.px(14), pady=self.px(6))
-            self.ai_button.pack(side="left", padx=self.px(4))
-        else:
-            self.label(row, "AI 연결 설정이 없어 기본 규칙으로만 판단해요", 10, SUB).pack(
-                side="left", padx=self.px(8))
-        Button(row, "실제 모드로 바꾸기" if self.demo else "연습 모드로 돌아가기",
-               self.switch, 10, main=False, padx=self.px(14), pady=self.px(6)).pack(side="left", padx=self.px(4))
-
-    def ai_text(self):
-        if not self.use_ai:
-            return "AI 판단 꺼짐 · 파일 정보를 밖으로 보내지 않아요"
-        if ai.is_local(self.config_ai):
-            return "AI 판단 켜짐 · 이 PC 안의 AI라 밖으로 보내지 않아요"
-        return "AI 판단 켜짐 · " + ("가짜 파일 정보만 외부 AI로 보내요" if self.demo
-                                else "가린 파일 정보를 외부 AI로 보내요")
-
-    def toggle_ai(self):
+    def search(self, close):
+        """close에 있는 프로그램만 닫고 검사한다. 켜져 있는 브라우저는 마음대로 닫지 않고 건너뛴다."""
         if self.busy:
             return
-        self.use_ai = not self.use_ai
-        self.ai_button.config(text=self.ai_text())
+        self.waiting("이 PC에 남은 흔적을 찾고 있어요", "찾기만 하고, 지우는 것은 직접 고른 뒤에 해요")
+        if self.outside():
+            note = self.label(self.wait_box, "파일이 무엇인지 알아보려고 파일 이름과, 개인정보를 가린 내용 일부를\n"
+                              "외부 AI(Google)로 보내요. 가리기가 놓치는 내용이 있을 수 있어요.", 10, "#C9C1C0")
+            note.config(justify="center")
+            note.pack(pady=(self.px(18), self.px(8)))
 
-    def switch(self):
-        sends = self.config_ai and not ai.is_local(self.config_ai)
-        if self.demo and not messagebox.askyesno(
-                "실제 모드로 바꿀까요?",
-                "이 PC의 진짜 로그인과 파일을 찾습니다.\n\n"
-                "개인 노트북에서는 내 크롬 로그인이 풀릴 수 있어요.\n"
-                "지우기 전에는 항상 목록을 먼저 보여드려요."
-                + ("\n\n파일 판단을 위해 파일 이름과 개인정보를 가린 내용 일부를 외부 AI로 보냅니다. "
-                   "원하지 않으면 다음 화면에서 AI 판단을 끄세요." if sends else ""), default="no"):
-            return
-        self.demo = not self.demo
-        self.use_ai = True                  # 전환할 때 알려주고, 첫 화면에서 언제든 끌 수 있다
-        self.home()
+            def stop():
+                self.use_ai = False
+                note.config(text="AI 없이 기본 규칙으로 판단할게요. 밖으로 보내지 않아요.")
+                button.destroy()
+            button = Button(self.wait_box, "AI 없이 검사하기", stop, 10, main=False, padx=self.px(14), pady=self.px(6))
+            button.pack()
+        shown = time.time()
 
-    def begin(self):
-        if self.busy:
+        def job():
+            if self.start is None:
+                self.start, self.start_found = core.session_start_info()
+            left = core.close_apps(close)
+            self.env = core.real_env()
+            self.open_ = [x for x in core.running_apps(self.env) if x != "KakaoTalk.exe"]
+            items, problems = core.scan(self.env, self.start, APP_DIR, [core.APPS[x] for x in self.open_])
+            problems += [f"{core.APPS[x]}: 프로그램이 닫히지 않았어요. 직접 닫고 다시 검사해주세요" for x in left]
+            while self.outside() and time.time() - shown < 4:      # 안내를 읽고 끌 시간을 준 뒤에만 보낸다
+                time.sleep(0.1)
+            sends = self.use_ai
+            status = ai.judge(items, self.config_ai if sends else None)
+            if not sends:
+                status = "이 PC 안에서 기본 규칙으로 판단했어요 (밖으로 보낸 것 없음)"
+            return items, problems, status
+        self.work(job, self.results)
+
+    def close_and_search(self):
+        names = ", ".join(core.APPS[x] for x in self.open_)
+        if messagebox.askokcancel("브라우저를 닫을게요", f"{names}: 닫고 마저 검사해요.\n"
+                                  "작성 중인 글이 있다면 먼저 저장하세요."):
+            self.search(self.open_)
+
+    def change_start(self):
+        text = simpledialog.askstring("언제부터 쓰셨어요?", "이 시각 이후에 생긴 것만 찾아요. (12-23 09:00 처럼 적어주세요)",
+                                      initialvalue=datetime.fromtimestamp(self.start).strftime("%m-%d %H:%M"), parent=self)
+        if not text:
             return
-        if self.demo:
-            self.env, self.start = demo.make()
-            return self.search([])
         try:
             now = datetime.now()
-            t = datetime.strptime(f"{now.year}-{self.when.get().strip()}", "%Y-%m-%d %H:%M")
+            t = datetime.strptime(f"{now.year}-{text.strip()}", "%Y-%m-%d %H:%M")
             if t > now:
                 t = t.replace(year=now.year - 1)
         except ValueError:
             messagebox.showwarning("시각을 확인해주세요", "12-23 09:00 처럼 적어주세요.")
             return
-        self.env, self.start = core.real_env(), t.timestamp()
-        if self.start < time.time() - 24 * 3600 and not messagebox.askyesno(
-                "시각을 확인해주세요",
-                "시작 시각이 하루보다 전이에요. 앞사람 흔적까지 찾을 수 있어요.\n"
-                "이 시각이 맞나요?", default="no"):
-            return
-        running = core.running_apps(self.env)
-        if running and not messagebox.askokcancel(
-                "프로그램을 닫을게요",
-                ", ".join(core.APPS[r] for r in running) + "을(를) 닫아야 검사할 수 있어요.\n"
-                "작성 중인 글이 있다면 먼저 저장하세요."):
-            return
-        self.search(running)
-
-    def search(self, running):
-        self.waiting("남은 흔적을 찾고 있어요", "로그인 → 방문 기록 → 파일 → 판단 순서로 봐요")
-
-        def job():
-            left = core.close_apps(running)
-            items, problems = core.scan(self.env, self.start, APP_DIR)
-            problems += [f"{core.APPS[x]}이(가) 닫히지 않았어요. 직접 닫고 다시 검사해주세요" for x in left]
-            status = ai.judge(items, self.config_ai if self.use_ai else None)
-            if not self.use_ai:
-                status = "이 PC 안에서 기본 규칙으로 판단했어요 (밖으로 보낸 것 없음)"
-            return items, problems, status
-        self.work(job, self.results)
+        self.start, self.start_found = t.timestamp(), True
+        self.search([])
 
     def waiting(self, title, sub):
-        box = tk.Frame(self.page(), bg=BG)
+        hero = tk.Frame(self.page(), bg=NIGHT)
+        hero.pack(fill="both", expand=True)
+        box = self.wait_box = tk.Frame(hero, bg=NIGHT)
         box.place(relx=0.5, rely=0.5, anchor="center")
-        tk.Label(box, image=self.picture(self.px(96)), bg=BG).pack(pady=(0, self.px(18)))
-        self.label(box, title, 22, bold=True).pack()
-        self.label(box, sub, 11, SUB).pack(pady=self.px(8))
-        track = tk.Canvas(box, width=self.px(260), height=self.px(6), bg=LINE, highlightthickness=0)
+        tk.Label(box, image=self.picture(self.px(128)), bg=NIGHT).pack(pady=(0, self.px(20)))
+        self.label(box, title, 24, "#FFFFFF", True).pack()
+        self.label(box, sub, 12, "#C9C1C0").pack(pady=self.px(8))
+        track = tk.Canvas(box, width=self.px(300), height=self.px(6), bg="#2A4250", highlightthickness=0)
         track.pack(pady=self.px(14))
-        block = track.create_rectangle(0, 0, self.px(80), self.px(6), fill=BRAND, width=0)
+        block = track.create_rectangle(0, 0, self.px(80), self.px(6), fill="#EC5A5F", width=0)
 
         def move(x=0):                      # 멈춘 것이 아니라는 표시
             if track.winfo_exists():
                 track.coords(block, x, 0, x + self.px(80), self.px(6))
-                track.after(30, move, x + self.px(5) if x < self.px(260) else -self.px(80))
+                track.after(30, move, x + self.px(5) if x < self.px(300) else -self.px(80))
         move()
 
     # ------------------------------------------------ 2. 결과 화면
@@ -310,6 +263,24 @@ class App(tk.Tk):
         self.label(head, f"흔적 {len(items)}개를 찾았어요" if items else "남은 흔적이 없어요",
                    22, bold=True).pack(anchor="w")
         self.label(head, f"{status}. 체크한 것만 지워요.", 10, SUB).pack(anchor="w")
+        line = tk.Frame(head, bg=BG)
+        line.pack(anchor="w", pady=(self.px(4), 0))
+        self.label(line, f"{core.when(self.start)} 이후에 생긴 것만 찾았어요", 10, INK, True).pack(side="left")
+        Button(line, "시각 바꾸기", self.change_start, 9, main=False, padx=self.px(10), pady=self.px(2)).pack(
+            side="left", padx=self.px(8))
+        if not self.start_found:
+            self.label(head, "시작 시각을 자동으로 찾지 못해 1시간 전으로 넣었어요. 직접 바꿔주세요", 10,
+                       LEVELS[core.HIGH][0]).pack(anchor="w")
+        elif time.time() - self.start > 24 * 3600:
+            self.label(head, "시작 시각이 하루보다 전이라 앞사람 흔적이 섞였을 수 있어요. 앉은 시각으로 바꿔주세요", 10,
+                       LEVELS[core.HIGH][0]).pack(anchor="w")
+        if self.open_:
+            warn = tk.Frame(head, bg=PALE)
+            warn.pack(fill="x", pady=(self.px(8), 0))
+            self.label(warn, ", ".join(core.APPS[x] for x in self.open_) + ": 켜져 있어 로그인과 기록을 아직 못 봤어요",
+                       11, BRAND_D, True).pack(side="left", padx=self.px(14), pady=self.px(8))
+            Button(warn, "닫고 마저 검사하기", self.close_and_search, 10, padx=self.px(14), pady=self.px(4)).pack(
+                side="right", padx=self.px(10), pady=self.px(6))
         for p in problems:
             self.label(head, "검사 못 한 부분: " + p, 10, LEVELS[core.HIGH][0],
                        wraplength=self.px(760)).pack(anchor="w")
@@ -318,7 +289,7 @@ class App(tk.Tk):
         foot.pack(side="bottom", fill="x")
         self.go = Button(foot, "", self.confirm, 13, padx=self.px(26))
         self.go.pack(side="right", padx=pad, pady=self.px(12))
-        Button(foot, "처음으로", self.home, 11, main=False).pack(side="left", padx=pad)
+        Button(foot, "다시 검사", lambda: self.search([]), 11, main=False).pack(side="left", padx=pad)
         self.hidden = self.label(foot, "", 10, SUB)
         self.hidden.pack(side="right")
 
@@ -452,15 +423,14 @@ class App(tk.Tk):
     def confirm(self):
         chosen = [i for i in self.items if i.checked]
         files = [i for i in chosen if i.action == "file"]
-        if not self.demo:
-            names = {**core.APPS, **accounts.needs_closing(chosen)}
-            running = core.running_apps(self.env, names)
-            if running and not messagebox.askokcancel(
-                    "프로그램을 닫을게요",
-                    "켜져 있는 프로그램: " + ", ".join(dict.fromkeys(names[r] for r in running)) + "\n"
-                    "정리하려면 닫아야 해요. 작성 중인 글이 있다면 먼저 저장하세요."):
-                return
-        if not self.demo and not messagebox.askyesno(
+        names = {**core.APPS, **accounts.needs_closing(chosen)}
+        running = core.running_apps(self.env, names)
+        if running and not messagebox.askokcancel(
+                "프로그램을 닫을게요",
+                "켜져 있는 프로그램: " + ", ".join(dict.fromkeys(names[r] for r in running)) + "\n"
+                "정리하려면 닫아야 해요. 작성 중인 글이 있다면 먼저 저장하세요."):
+            return
+        if not messagebox.askyesno(
                 "정리할까요?", f"{len(chosen)}개를 지웁니다. 휴지통으로 가지 않아 되돌릴 수 없어요."
                 + ("\n\n지울 파일:\n" + "\n".join(
                     f"· {i.title} ({i.data['folder']}, {i.data['kind']}"
@@ -510,12 +480,11 @@ class App(tk.Tk):
         row = tk.Frame(box, bg=BG)
         row.pack()
         Button(row, "PC 끄기", self.shutdown, 13, main=good).pack(side="left", padx=self.px(6))
-        Button(row, "끄지 않고 처음으로", self.home, 13, main=False).pack(side="left", padx=self.px(6))
+        Button(row, "다시 검사", lambda: self.search([]), 13, main=False).pack(side="left", padx=self.px(6))
+        Button(row, "끄지 않고 닫기", self.destroy, 13, main=False).pack(side="left", padx=self.px(6))
 
     def shutdown(self):
-        if self.demo:
-            messagebox.showinfo("연습 모드", "연습 모드라 PC를 끄지 않아요. 실제 모드에서는 한 번 더 물어보고 꺼요.")
-        elif sys.platform == "win32" and messagebox.askyesno("PC 끄기", "PC를 끌까요?"):
+        if sys.platform == "win32" and messagebox.askyesno("PC 끄기", "PC를 끌까요?"):
             subprocess.run(["shutdown", "/s", "/t", "0"], creationflags=0x08000000)
 
 

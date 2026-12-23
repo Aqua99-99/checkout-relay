@@ -16,10 +16,10 @@ from core import ASK, HIGH, Item, MID, _remove, some
 PINNED = ("5f7b5f1e01b83767", "f01b4d95cf55d32a")
 
 
-def env_paths(demo_root=None):
-    """흔적이 모여 있는 폴더들. 연습 모드면 가짜 폴더를 돌려준다."""
-    if demo_root:
-        root = Path(demo_root)
+def env_paths(test_root=None):
+    """흔적이 모여 있는 폴더들. 자동 검사에서는 시험용 폴더를 돌려준다."""
+    if test_root:
+        root = Path(test_root)
         return {"recent": root / "Recent", "temp": root / "Temp",
                 "clipboard": root / "Clipboard.txt"}
     app = Path(os.environ.get("APPDATA", Path.home() / "AppData/Roaming"))
@@ -125,7 +125,7 @@ def clean(action, data):
         data["left"] = left
     elif action == "trace_clipboard":
         if data.get("marker"):
-            _remove(data["marker"])     # 연습 모드 표시 파일
+            _remove(data["marker"])     # 자동 검사용 표시 파일
         clear_clipboard()
     elif action == "trace_reg" and sys.platform == "win32":
         import winreg
