@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-KEYS = re.compile(rb"baze_[0-9A-Za-z]{30,}|AIza[0-9A-Za-z_-]{35}|AQ\.[0-9A-Za-z_-]{30,}|gh[pousr]_[0-9A-Za-z]{36}|github_pat_\w{40,}"
+KEYS = re.compile(rb"\bsk-[0-9A-Za-z_-]{30,}|baze_[0-9A-Za-z]{30,}|AIza[0-9A-Za-z_-]{35}|AQ\.[0-9A-Za-z_-]{30,}|gh[pousr]_[0-9A-Za-z]{36}|github_pat_\w{40,}"
                   rb"|-----BEGIN [A-Z ]*PRIVATE KEY-----")
 FORBIDDEN = {"config.json", "config.json.txt", ".env"}
 bad = []

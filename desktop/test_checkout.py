@@ -674,7 +674,7 @@ class CheckoutTest(unittest.TestCase):
             threading.Thread(target=s.serve_forever, daemon=True).start()
             self.addCleanup(s.server_close)
             self.addCleanup(s.shutdown)
-        relay.UPSTREAM = relay.BAZE = f"http://127.0.0.1:{servers[0].server_port}/"
+        relay.UPSTREAM = relay.BAZE = relay.OPENAI = f"http://127.0.0.1:{servers[0].server_port}/"
         env = mock.patch.dict(os.environ, {"GEMINI_API_KEY": key})
         env.start()
         self.addCleanup(env.stop)
@@ -696,12 +696,17 @@ class CheckoutTest(unittest.TestCase):
             self.assertNotIn(raw, sent)
 
     def test_relay_picks_service_by_key(self):
-        relay, config, seen = self.start_relay(key="baze_TEST")
-        relay.UPSTREAM, baze = "http://127.0.0.1:9/", relay.BAZE    # 구글로 보내면 실패한다
+        import io
+        relay, config, seen = self.start_relay(key="sk-TEST")
+        relay.UPSTREAM = relay.BAZE = "http://127.0.0.1:9/"         # 다른 곳으로 보내면 실패한다
         self.assertTrue(any(i.by_ai for i in self.scan(config).values() if i.action == "file"))
-        self.assertEqual((seen[0][0], seen[0][1]["model"]), ("Bearer baze_TEST", "gpt-6-luna"))
+        self.assertEqual((seen[0][0], seen[0][1]["model"]), ("Bearer sk-TEST", "gpt-6-luna"))
         self.assertEqual(seen[0][1]["reasoning_effort"], "low")
-        self.assertEqual((relay.upstream("baze_TEST"), relay.upstream("AIza-TEST")), (baze, relay.UPSTREAM))
+        relay.UPSTREAM, relay.BAZE, relay.OPENAI = "구글", "BAZE", "OPENAI"
+        self.assertEqual([relay.upstream(k) for k in ("sk-TEST", "baze_TEST", "AIza-TEST")], ["OPENAI", "BAZE", "구글"])
+        for raw, want in ((b'{"error":{"code":"insufficient_quota","message":"sk-SECRET"}}', ", insufficient_quota"),
+                          (b'{"error":{"code":"sk-SECRET"}}', ""), (b"<html>", "")):
+            self.assertEqual(relay.why(io.BytesIO(raw)), want)
 
     def test_relay_rejects_misuse_and_hides_key(self):
         import urllib.error

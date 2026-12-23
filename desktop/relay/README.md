@@ -4,7 +4,7 @@
 
 1. 깃허브에 비공개 저장소를 만들고 **이 relay 폴더 안의 내용만** 올린다 (`api/judge.py`, `vercel.json`).
 2. vercel.com에 깃허브 계정으로 들어가 새 프로젝트로 그 저장소를 가져온다. Framework는 Other.
-3. 배포 전에 Environment Variables에 `GEMINI_API_KEY`를 추가하고 값에 키를 붙여 넣는다. 구글 키와 BAZE 키(`baze_`로 시작) 둘 다 된다.
+3. 배포 전에 Environment Variables에 `GEMINI_API_KEY`를 추가하고 값에 키를 붙여 넣는다. OpenAI 키(`sk-`), BAZE 키(`baze_`), 구글 키 모두 된다.
    나중에 추가했다면 다시 배포(Redeploy)해야 적용된다.
 4. Deploy를 누른다. 프로젝트의 대표 주소를 쓴다 (배포마다 새로 생기는 긴 주소는 로그인을 요구할 수 있다).
 5. 브라우저로 `https://프로젝트주소/api/judge`를 연다. `"key_registered": true`가 보이면 된다.

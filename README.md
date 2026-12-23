@@ -19,4 +19,4 @@
 | `ci/` `.github/` | 자동화 |
 | `vercel.json` | `public/`만 공개하고 앱 소스는 공개하지 않게 하는 설정 |
 
-되돌리기: Vercel의 Deployments에서 이전 배포를 골라 되돌린다. AI 키(구글 또는 BAZE)는 Vercel 환경 변수에만 있다.
+되돌리기: Vercel의 Deployments에서 이전 배포를 골라 되돌린다. AI 키(OpenAI, BAZE, 구글)는 Vercel 환경 변수에만 있다.
