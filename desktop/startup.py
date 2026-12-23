@@ -81,6 +81,17 @@ def prepare():
     return False
 
 
+def first_close():
+    """창을 처음 닫을 때 한 번만 True. 꺼지지 않고 작업 표시줄로 간다고 알려주려고."""
+    if sys.platform != "win32" or _read(OURS, "ToldClose") == 1:
+        return False
+    try:
+        _write(OURS, "ToldClose", 1)
+    except OSError:
+        return False
+    return True
+
+
 def ai_wanted():
     return _read(OURS, "UseAI") != 0
 

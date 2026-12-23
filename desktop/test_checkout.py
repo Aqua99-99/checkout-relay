@@ -1053,7 +1053,7 @@ class CheckoutTest(unittest.TestCase):
                 bottom = gui.winfo_rooty() + gui.winfo_height()
                 self.assertGreater(gui.sheet.c.winfo_height(), gui.px(150))     # 목록이 눌려 사라지지 않는다
                 self.assertLessEqual(gui.go.winfo_rooty() + gui.go.winfo_height(), bottom)
-                self.assertLessEqual(gui.version.winfo_rooty() + gui.version.winfo_height(), bottom)      # 왼쪽 칸도 안 잘린다
+                self.assertLessEqual(gui.quit_link.winfo_rooty() + gui.quit_link.winfo_height(), bottom)      # 왼쪽 칸도 안 잘린다
                 self.assertEqual(set(gui.sheet.rows), {i.id for i in items})
                 key = next(iter(gui.sheet.rows))                  # 줄을 진짜로 누른다
                 row, was = gui.sheet.rows[key], gui.lines[key].checked
@@ -1347,6 +1347,7 @@ class CheckoutTest(unittest.TestCase):
                 store[startup.APPROVED] = {"Checkout": b"\x03" + bytes(11)}
                 self.assertFalse(startup.prepare())               # 작업 관리자에서 껐으면 존중한다
                 self.assertEqual(store.get(startup.RUN, {}), {})
+                self.assertEqual([startup.first_close(), startup.first_close()], [True, False])
 
     @unittest.skipUnless(__import__("sys").platform == "win32", "윈도우에서만")
     def test_real_windows_startup_entry(self):
@@ -1555,22 +1556,20 @@ class CheckoutTest(unittest.TestCase):
         gui.cleaned_at -= 700                                     # 정리하고 한참 더 썼을 수 있다
         self.assertTrue(gui.unsaved())
         did = []
-        gui.destroy, gui.rest = lambda: did.append("끔"), lambda: did.append("기다림")
-        gui.busy, gui.view = True, "deleting"
+        gui.destroy, gui.rest, gui.iconify = (lambda: did.append("끔")), (lambda: did.append("기다림")), lambda: did.append("뒤에서 계속")
+        where = {"now": "normal"}
+        gui.state = lambda: where["now"]
+        gui.busy = True
+        gui.closing()                                             # 검사나 정리 중이면 멈추지 않고 숨기만 한다
+        gui.busy = False
+        with mock.patch.object(app.startup, "first_close", side_effect=[True, False]):
+            gui.closing()
+            gui.closing()
+        self.assertEqual(did, ["뒤에서 계속", "기다림", "기다림"])
+        self.assertEqual(app.messagebox.showinfo.call_count, 1)   # 처음 한 번만 설명한다
+        where["now"] = "iconic"
         gui.closing()
-        self.assertEqual(did, [])                                 # 지우는 중에는 안 닫힌다
-        gui.busy, gui.view = False, "results"
-        ask = app.messagebox.askyesnocancel
-        with mock.patch.object(app.startup, "is_on", return_value=True):
-            for ask.return_value, want in ((None, []), (False, ["기다림"]), (True, ["끔"])):
-                did.clear()
-                gui.closing()
-                self.assertEqual(did, want)
-        gui.cleaned_at = app.time.time()
-        did.clear()
-        ask.return_value = None
-        gui.closing()
-        self.assertEqual(did, ["끔"])                              # 정리했으면 묻지 않고 닫는다
+        self.assertEqual(did[3:], ["끔"])                          # 들어가 있는 것을 또 닫으면 정말 끈다
         self.assertFalse(app.power.watch(0, None, None))
         self.assertLess(len(app.power.MESSAGE), 256)              # 윈도우가 받는 길이
 

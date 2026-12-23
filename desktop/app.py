@@ -474,7 +474,7 @@ class App(tk.Tk):
         self.rows, self.now = [], (0, "", 0.0)     # 기다리는 화면의 단계와 지금 위치
         self.view, self.note, self.body, self.sent = "", None, None, False
         self.sheet = None
-        self.cleaned_at = 0.0               # 마지막으로 정리를 마쳤거나, 지울 것이 없다고 확인한 때
+        self.cleaned_at = time.time() if "--cleaned" in sys.argv else 0.0      # 마지막으로 정리를 마쳤거나, 지울 것이 없다고 확인한 때
         self.back, self.watched = False, 0  # 종료를 취소하고 돌아왔는지, 종료 알림을 붙인 창
         self.first = startup.prepare()      # 처음 켜서 방금 자동 실행을 등록했는지
         self.ai_switch = self.auto_switch = lambda on: None
@@ -505,19 +505,18 @@ class App(tk.Tk):
         self.after(400, lambda: setattr(self, "sleeping", True))
 
     def closing(self):
-        """창의 X. 켜 두어야 PC를 끌 때 알려줄 수 있어서 한 번 물어본다."""
-        if self.busy and self.view == "deleting":
-            return                          # 지우는 도중에는 닫지 않는다
-        if not self.busy and self.unsaved() and startup.is_on():
-            answer = messagebox.askyesnocancel(
-                "체크아웃을 끌까요?", "켜 두면 PC를 끌 때 정리했는지 알려드려요.\n\n"
-                "예: 완전히 끄기\n아니요: 작업 표시줄에서 기다리기", default="no")
-            if answer is None:
-                return
-            if not answer:
-                self.rest()
-                return
-        self.destroy()
+        """창의 X. 끄지 않고 작업 표시줄로 들어간다. 켜 두어야 PC를 끌 때 알려줄 수 있다."""
+        if self.state() == "iconic":        # 이미 들어가 있는데 또 닫으라면(작업 표시줄에서 '창 닫기') 정말 끈다
+            if not self.busy:
+                self.destroy()
+            return
+        if startup.first_close():
+            messagebox.showinfo("작업 표시줄에서 기다릴게요", "창을 닫아도 꺼지지 않고, PC를 끌 때 정리했는지 알려드려요.\n\n"
+                                "완전히 끄려면 왼쪽 아래 '완전히 끄기'를 누르거나,\n작업 표시줄 아이콘을 오른쪽 클릭해 '창 닫기'를 누르세요.")
+        if self.busy:
+            self.iconify()                  # 검사나 정리는 뒤에서 마저 하고, 열면 결과가 보인다
+        else:
+            self.rest()
 
     def unsaved(self):
         """PC를 끌 때 알려야 하는지. 정리한 지 10분이 지나면 그사이 또 썼을 수 있다고 본다."""
@@ -794,7 +793,7 @@ class App(tk.Tk):
         hidden = self.state() == "iconic"
         if not error:
             try:                            # 작업 표시줄에 있던 것은 새 버전도 작업 표시줄에서 시작한다
-                update.start_again(OWN, *(["--startup"] if hidden else []))
+                update.start_again(OWN, *(["--startup"] if hidden else []), *([] if self.unsaved() else ["--cleaned"]))
             except OSError as e:
                 error = f"새 버전으로 바꿨지만 다시 켜지 못했어요. 프로그램을 직접 켜주세요.\n{e}"
         if not error:
@@ -1260,6 +1259,8 @@ class App(tk.Tk):
         self.round_off(card)
         self.version = self.label(side, f"버전 {update.BUILD}" if update.BUILD else "직접 만든 버전", 12, SUB)
         self.version.pack(anchor="w", padx=self.px(14), pady=(self.px(6), 0))
+        self.quit_link = self.link(side, "완전히 끄기", self.destroy, 12, SUB)
+        self.quit_link.pack(anchor="w", padx=self.px(5))
         return side
 
     @staticmethod
@@ -1492,7 +1493,8 @@ class App(tk.Tk):
         row = tk.Frame(box, bg=BG)
         row.pack(pady=(self.px(4), self.px(10)))
         self.link(row, "다시 검사", lambda: self.search([])).pack(side="left", padx=self.px(8))
-        self.link(row, "끄지 않고 닫기", self.destroy).pack(side="left", padx=self.px(8))
+        self.link(row, "작업 표시줄로", self.closing).pack(side="left", padx=self.px(8))
+        self.link(row, "완전히 끄기", self.destroy).pack(side="left", padx=self.px(8))
         self.label(box, "중요한 계정은 휴대폰에서 '다른 기기 로그아웃'도 해두면 더 안전해요", 13, SUB).pack()
 
     def big_mark(self, good):
