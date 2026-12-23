@@ -1,0 +1,43 @@
+name: 검사하고 배포하기
+on:
+  push:
+    branches: [main]
+    paths: ["desktop/**", "ci/**", ".github/**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env: { PYTHONUTF8: "1" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.13" }
+      - run: python ci/secret_scan.py
+      - run: python -m pip install -q -r desktop/requirements.txt pyinstaller pillow
+      - run: python ci/build.py
+      - uses: actions/upload-artifact@v7
+        with: { name: bundle, path: desktop/upload, if-no-files-found: error }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: screens, path: desktop/screens, if-no-files-found: ignore }
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env: { SITE: "https://checkoutrelay.vercel.app" }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: main }
+      - uses: actions/download-artifact@v8
+        with: { name: bundle, path: "${{ runner.temp }}/bundle" }
+      - run: bash ci/publish.sh "$RUNNER_TEMP/bundle"
+      - run: python3 ci/verify.py
