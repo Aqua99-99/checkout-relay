@@ -155,8 +155,12 @@ def upstream(key):
     return BAZE if key.startswith("baze_") else OPENAI if key.startswith("sk-") else UPSTREAM
 
 
+def pick_model(key):
+    return os.environ.get("GEMINI_MODEL", "").strip() or (GPT if key.startswith(("baze_", "sk-")) else MODEL)
+
+
 def ask(files, key, prompt=PROMPT, clean=clean_answer):
-    model = os.environ.get("GEMINI_MODEL", "").strip() or (GPT if key.startswith(("baze_", "sk-")) else MODEL)
+    model = pick_model(key)
     body = {"model": model,
             "messages": [{"role": "system", "content": prompt},
                          {"role": "user", "content": json.dumps(files, ensure_ascii=False)}]}
@@ -179,8 +183,9 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
-        """브라우저로 열어 서버가 켜졌고 키가 등록됐는지만 확인한다."""
-        self.reply(200, {"ok": True, "key_registered": bool(os.environ.get("GEMINI_API_KEY", "").strip())})
+        """브라우저로 열어 서버가 켜졌는지, 키가 등록됐는지, 어떤 모델을 쓰는지 확인한다. 키는 보여주지 않는다."""
+        key = os.environ.get("GEMINI_API_KEY", "").strip()
+        self.reply(200, {"ok": True, "key_registered": bool(key), "model": pick_model(key) if key else None})
 
     def do_POST(self):
         try:
