@@ -769,7 +769,7 @@ class CheckoutTest(unittest.TestCase):
         gui = app.App.__new__(app.App)
         gui.busy, gui.use_ai, gui.start, gui.start_found = False, True, self.start, True
         gui.config_ai = {"base_url": "https://example.com/v1", "api_key": "k", "model": "m"}
-        gui.waiting, gui.px, gui.wait_box = (lambda *a: None), int, mock.MagicMock()
+        gui.waiting, gui.px, gui.wait_box = (lambda *a, **k: None), int, mock.MagicMock()
         out, note = [], mock.MagicMock()
         gui.label, gui.ai_switch, gui.view = lambda *a, **k: note, lambda on: None, "waiting"
         said = lambda: note.config.call_args.kwargs["text"]
@@ -1028,8 +1028,12 @@ class CheckoutTest(unittest.TestCase):
             try:
                 errors = []
                 gui.report_callback_exception = lambda *a: errors.append(a[1])
-                gui.waiting("찾고 있어요", "잠시만요")
-                gui.update()
+                gui.waiting("찾고 있어요", "잠시만요", app.SCAN_STEPS)
+                gui.at(2, "아주 긴 이름" * 20, 0.5)
+                for _ in range(5):
+                    app.time.sleep(0.05)
+                    gui.update()
+                self.assertEqual(str(gui.rows[0][0].cget("image")), str(gui.icons["done"]))
                 items = list(self.scan().values())
                 gui.env, gui.start, gui.open_ = self.env, self.start, ["chrome.exe", "msedge.exe"]
                 gui.points = {"켬": self.start - 5400, "로그인": self.start, "깨움": self.start + 3600}
@@ -1049,7 +1053,7 @@ class CheckoutTest(unittest.TestCase):
                 gui.table.see(line)
                 gui.update()
                 x, y, _, h = gui.table.bbox(line, "#0")
-                spot = next(i for i in range(x, x + gui.px(80)) if "image" in gui.table.identify_element(i, y + h // 2))
+                spot = next(i for i in range(x, x + gui.px(90)) if "image" in gui.table.identify_element(i, y + h // 2))
                 was = gui.lines[line].checked
                 gui.table.event_generate("<Button-1>", x=spot + 2, y=y + h // 2)
                 gui.update()
@@ -1060,6 +1064,14 @@ class CheckoutTest(unittest.TestCase):
                     gui.toggle_ai()
                     self.assertEqual(gui.use_ai, not before)
                 gui.update()
+                gui.deleting(items[:3])                           # 하나씩 지워지는 화면
+                for e in (("start", 0, None), ("end", 0, None), ("start", 1, None), ("end", 1, "사용 중"), ("start", 2, None)):
+                    gui.events.put(e)
+                for _ in range(5):
+                    app.time.sleep(0.05)
+                    gui.update()
+                table, lines = gui.lines_now
+                self.assertEqual([table.set(x, "state") for x in lines], ["지움", "못 지움", "지우는 중"])
                 win, boxes, still, done = gui.change_start()       # 시간 고르는 창
                 gui.update()
                 still.set(False)
@@ -1288,6 +1300,32 @@ class CheckoutTest(unittest.TestCase):
             gui.busy = True
             gui.toggle_ai()
             self.assertEqual(calls, [False, "search", True])
+
+
+    def test_table_text_is_never_cut_in_the_middle(self):
+        app = self.load_app()
+        for i in self.scan().values():
+            one = app.first_sentence(i.reason)
+            self.assertTrue(i.reason.startswith(one) and one, i.reason)
+        self.assertEqual(app.first_sentence("오늘 10:08에 생긴 거예요. 앞사람 것일 수 있어요."), "오늘 10:08에 생긴 거예요")
+        self.assertEqual(app.shorten("가나다라마", 5, len), "가나다라마")
+        self.assertEqual(app.shorten("가나다라마바", 4, len), "가나다…")
+        self.assertEqual(app.shorten("가나", 0, len), "…")
+
+
+    def test_progress_follows_real_work(self):
+        app = self.load_app()
+        seen = []
+        items, _ = core.scan(self.env, self.start, tell=lambda step, what="": seen.append((step, what)))
+        self.assertEqual([s for s, _ in seen], sorted(s for s, _ in seen))       # 뒤로 돌아가지 않는다
+        self.assertEqual({s for s, _ in seen}, set(range(len(app.SCAN_STEPS) - 1)))
+        self.assertIn((0, "크롬"), seen)
+        chosen, told = [i for i in items if i.checked], []
+        lost = next(i for i in items if i.action == "file")
+        chosen = [i for i in chosen if i is not lost] + [lost]
+        lost.data["mtime"] -= 5                                   # 검사한 뒤에 바뀐 파일은 지우지 않고 '못 지움'으로 알린다
+        core.clean(chosen, lambda n: told.append(("start", n)), lambda n, error: told.append(("bad" if error else "end", n)))
+        self.assertEqual(told, [e for n, i in enumerate(chosen) for e in (("start", n), ("bad" if i is lost else "end", n))])
 
 
 if __name__ == "__main__":

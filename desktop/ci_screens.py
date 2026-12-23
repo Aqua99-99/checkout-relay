@@ -28,7 +28,8 @@ def snap(name):
     ImageGrab.grab((x, y, x + gui.winfo_width(), y + gui.winfo_height())).save(out / f"{name}.png")
 
 
-gui.waiting("이 PC에 남은 흔적을 찾고 있어요", "찾기만 하고, 지우는 것은 직접 고른 뒤에 해요")
+gui.waiting("이 PC에 남은 흔적을 찾고 있어요", "찾기만 하고, 지우는 것은 직접 고른 뒤에 해요", app.SCAN_STEPS)
+gui.at(2)
 gui.note = gui.label(gui.wait_box, "", 9, app.SUB)
 gui.note.pack(anchor="w", pady=(gui.px(14), 0))
 gui.tell()
@@ -49,6 +50,13 @@ for _ in range(20):
 x, y = win.winfo_rootx(), win.winfo_rooty()
 ImageGrab.grab((x, y, x + win.winfo_width(), y + win.winfo_height())).save(out / "3-time.png")
 win.destroy()
+chosen = [i for i in items if i.checked]
+gui.deleting(chosen)
+for n in range(4):
+    gui.events.put(("start", n, None))
+    if n < 3:
+        gui.events.put(("end", n, None))
+snap("4-clean")
 gui.finish(([(i, None) for i in items if i.checked], ([], 0), []))
-snap("4-done")
+snap("5-done")
 gui.destroy()

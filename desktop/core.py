@@ -996,30 +996,36 @@ def _is_junction(path):
 
 # ---------------------------------------------------------------- 탐색 / 삭제
 
-def scan(env, start, own_dir=None, skip=()):
-    """돌려주는 값: (항목 목록, 검사하지 못한 것 목록). skip은 켜져 있어 이번에 건너뛸 브라우저 이름."""
+def scan(env, start, own_dir=None, skip=(), tell=lambda step, what="": None):
+    """돌려주는 값: (항목 목록, 검사하지 못한 것 목록). skip은 켜져 있어 이번에 건너뛸 브라우저 이름.
+    tell(단계 0~3, 지금 보는 것)은 화면에 진행 상황을 알린다."""
     items, problems = [], []
     for finder, roots in ((scan_browser, env.browsers), (scan_firefox, env.firefox)):
         for name, root in roots.items():
             if name.startswith(tuple(skip)):
                 continue
+            tell(0, name)
             try:
                 items += finder(name, root, start)
             except (sqlite3.Error, OSError) as e:
                 problems.append(f"{name}: 검사하지 못했어요. 브라우저를 직접 닫고 다시 해주세요 ({e})")
+    tell(0, "카카오톡")
     try:
         items += scan_kakao(env.kakao, start)
     except OSError as e:
         problems.append(f"카카오톡: 검사하지 못했어요 ({e})")
     import traces
+    tell(1)
     try:
         items += traces.scan(env.traces or traces.env_paths(), start)
     except OSError as e:
         problems.append(f"윈도우 흔적: 일부를 검사하지 못했어요 ({e})")
     import accounts
+    tell(2)
     more, failed = accounts.scan(env.places, start)
     items += more
     problems += failed
+    tell(3)
     files, capped = scan_files(env.folders, start, own_dir)
     if capped:
         problems.append(f"파일이 많아 {MAX_FILES}개까지만 검사했어요")
@@ -1053,10 +1059,12 @@ def failures(results, again):
     return failed, in_use
 
 
-def clean(items):
-    """체크된 항목만 지운다. 돌려주는 값: [(항목, 오류 글 또는 None)]"""
+def clean(items, tell=lambda n: None, done=lambda n, error: None):
+    """체크된 항목만 지운다. 돌려주는 값: [(항목, 오류 글 또는 None)]
+    n번째를 지우기 직전에 tell(n), 끝난 뒤에 done(n, 오류)를 불러 화면에 알린다."""
     results = []
-    for it in items:
+    for n, it in enumerate(items):
+        tell(n)
         try:
             if it.action == "file":
                 path = Path(it.data["path"])
@@ -1085,4 +1093,5 @@ def clean(items):
             results.append((it, None))
         except (OSError, sqlite3.Error, ValueError) as e:
             results.append((it, str(e)))
+        done(n, results[-1][1])
     return results
