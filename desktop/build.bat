@@ -8,7 +8,7 @@ py -m pip install -q -r requirements.txt pyinstaller || (echo FAILED: pip & paus
 echo [2/5] test
 py -m unittest > test_result.txt 2>&1 || (echo FAILED: see test_result.txt & pause & exit /b 1)
 echo [3/5] Checkout
-py -m PyInstaller --noconfirm --log-level WARN --onefile --windowed --icon checkout.ico --name Checkout app.py || (echo FAILED: build & pause & exit /b 1)
+py -m PyInstaller --noconfirm --log-level WARN --onefile --windowed --icon checkout.ico --version-file version.txt --name Checkout app.py || (echo FAILED: build & pause & exit /b 1)
 echo [4/5] tools
 py -m PyInstaller --noconfirm --log-level WARN --onefile --console --icon checkout.ico --name ScanOnly scan_only.py
 py -m PyInstaller --noconfirm --log-level WARN --onefile --console --icon checkout.ico --name CheckAI check_ai.py

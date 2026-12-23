@@ -1028,6 +1028,7 @@ class CheckoutTest(unittest.TestCase):
                 gui.update()
                 items = list(self.scan().values())
                 gui.env, gui.start, gui.open_ = self.env, self.start, ["chrome.exe", "msedge.exe"]
+                gui.points = {"켬": self.start - 5400, "로그인": self.start, "깨움": self.start + 3600}
                 gui.results((items, ["시험용 안내"], "시험"))
                 gui.update()
                 for name, options in (("kind_", app.GROUPS), ("state_", app.STATES)):
@@ -1041,11 +1042,161 @@ class CheckoutTest(unittest.TestCase):
                 width = gui.winfo_width()
                 for chip, *_ in gui.chips:                        # 필터 단추가 창 밖으로 잘리지 않는다
                     self.assertLessEqual(chip.winfo_rootx() + chip.winfo_width(), gui.winfo_rootx() + width)
+                win, boxes, still, done = gui.change_start()       # 시간 고르는 창
+                gui.update()
+                still.set(False)
+                for box, v in zip(boxes, ("0", "0", "0", "99")):
+                    box.config(state="normal")
+                    box.delete(0, "end")
+                    box.insert(0, v)
+                done()
+                self.assertTrue(win.winfo_exists())               # 잘못 적으면 닫히지 않고 알려준다
+                boxes[3].delete(0, "end")
+                boxes[3].insert(0, "0")
+                win.children["!frame"].children["!combobox"].current(1)
+                done()
+                self.assertFalse(win.winfo_exists())
+                self.assertAlmostEqual(gui.start.until - gui.start, 59.999, 2)
                 gui.finish(([(items[0], None)], ([], 0), []))
                 gui.update()
                 self.assertEqual(errors, [])
             finally:
                 gui.destroy()
+
+    def test_start_time_prefers_login_and_offers_wake(self):
+        from unittest import mock
+        import time
+        now = time.time()
+
+        def points(boot, login, wake, explorer=0):
+            events = {"Microsoft-Windows-Kernel-Boot": boot, "Microsoft-Windows-Power-Troubleshooter": wake}
+            with mock.patch.object(core.sys, "platform", "win32"), \
+                    mock.patch.object(core, "_last_event", lambda provider, n: events[provider]), \
+                    mock.patch.object(core, "_logon_time", lambda: login), \
+                    mock.patch.object(core, "_explorer_start", lambda: explorer):
+                return core.start_points()
+        got = points(now - 9000, now - 8000, now - 600)
+        self.assertEqual(got, {"켬": now - 9000, "로그인": now - 8000, "깨움": now - 600})
+        self.assertEqual(core.session_start_info(got), (now - 8000, True))      # 기본은 로그인 시각
+        self.assertNotIn("깨움", points(now - 9000, now - 600, now - 8000))       # 로그인 전에 깬 것은 뺀다
+        self.assertEqual(points(0, 0, 0, now - 50), {"로그인": now - 50})         # 못 찾으면 탐색기 시각으로
+        self.assertEqual(points(now + 999, 0, 0), {})                            # 미래 시각은 버린다
+        self.assertFalse(core.session_start_info({})[1])
+
+    def test_event_time_is_read_as_utc(self):
+        xml = "<Event><System><TimeCreated SystemTime='2026-12-23T00:12:30.1234567Z'/></System></Event>"
+        self.assertEqual(core._event_time(xml), 1797984750)
+        self.assertEqual(core._event_time(""), 0)
+
+    @unittest.skipUnless(__import__("sys").platform == "win32", "윈도우에서만")
+    def test_real_windows_start_points(self):
+        import time
+        points = core.start_points()
+        print("시작 시각 후보:", {k: core.when(v) for k, v in points.items()})
+        for t in points.values():
+            self.assertTrue(0 < t <= time.time())
+        self.assertIn("로그인", points)
+
+
+    def test_time_range_touches_only_my_hours(self):
+        """앞사람(9시) → 나(11~13시) → 뒷사람(15시). 내 시간에 생긴 것만 찾고 지운다."""
+        import os
+        import tempfile
+        import time
+        import accounts
+        from fake_pc import _db
+        now = time.time()
+        old, me, new = now - 36000, now - 18000, now - 3600
+        span = core.Span(now - 21600, now - 14400)
+        root = Path(tempfile.mkdtemp())
+        prof = root / "C/Default"
+        w = lambda t: core.to_chrome(t)
+        people = ((1, old), (2, me), (3, new))
+        _db(prof / "Network/Cookies", "CREATE TABLE cookies(host_key TEXT, name TEXT, creation_utc INTEGER);",
+            [("INSERT INTO cookies VALUES(?,?,?)", (h, n, w(t))) for h, n, t in (
+                (".instagram.com", "sessionid", old), (".naver.com", "NID_AUT", me), (".google.com", "SID", new),
+                (".naver.com", "NID_SES", new))])
+        _db(prof / "Login Data", "CREATE TABLE logins(origin_url TEXT, date_created INTEGER, blacklisted_by_user INTEGER);",
+            [("INSERT INTO logins VALUES(?,?,0)", (f"https://p{i}.example.com", w(t))) for i, t in people])
+        _db(prof / "Web Data", "CREATE TABLE autofill(name TEXT, value TEXT, date_created INTEGER);",
+            [("INSERT INTO autofill VALUES(?,'v',?)", (str(i), int(t))) for i, t in people])
+        _db(prof / "History", "CREATE TABLE urls(id INTEGER, url TEXT, visit_count INTEGER, last_visit_time INTEGER);"
+            "CREATE TABLE visits(id INTEGER, url INTEGER, visit_time INTEGER);"
+            "CREATE TABLE downloads(id INTEGER, start_time INTEGER);",
+            [("INSERT INTO urls VALUES(?,?,1,?)", (i, f"https://{i}.example.com", w(t))) for i, t in people]
+            + [("INSERT INTO visits VALUES(?,?,?)", (i, i, w(t))) for i, t in people]
+            + [("INSERT INTO urls VALUES(4,'https://both.example.com',2,?)", (w(new),)),      # 나와 뒷사람이 모두 간 곳
+               ("INSERT INTO visits VALUES(4,4,?)", (w(me),)), ("INSERT INTO visits VALUES(5,4,?)", (w(new),))]
+            + [("INSERT INTO downloads VALUES(?,?)", (i, w(t))) for i, t in people])
+        (prof / "Preferences").write_text("{}", "utf-8")
+        got = {i.title: i for i in core.scan_browser("크롬", root / "C", span)}
+        self.assertTrue(got["네이버 로그인 (크롬)"].checked)
+        self.assertFalse(got["인스타그램 로그인 (크롬)"].checked)
+        self.assertFalse(got["구글 로그인 (크롬)"].checked)
+        self.assertIn("일어난 뒤", got["구글 로그인 (크롬)"].reason)
+        self.assertIn("앞사람", got["인스타그램 로그인 (크롬)"].reason)
+        for i in got.values():
+            if i.checked:
+                core._clean_browser(i.action, i.data)
+        rows = lambda db, q: [r[0] for r in core._query(prof / db, q)]
+        self.assertEqual(rows("Network/Cookies", "SELECT name FROM cookies ORDER BY name"), ["NID_SES", "SID", "sessionid"])
+        self.assertEqual(rows("Login Data", "SELECT origin_url FROM logins ORDER BY 1"),
+                         ["https://p1.example.com", "https://p3.example.com"])
+        self.assertEqual(rows("Web Data", "SELECT name FROM autofill ORDER BY 1"), ["1", "3"])
+        self.assertEqual(rows("History", "SELECT id FROM urls ORDER BY 1"), [1, 3, 4])
+        self.assertEqual(rows("History", "SELECT visit_count FROM urls WHERE id=4"), [1])
+        self.assertEqual(rows("History", "SELECT id FROM downloads ORDER BY 1"), [1, 3])
+
+        fp = root / "F/a.default"                                  # 파이어폭스
+        _db(fp / "cookies.sqlite", "CREATE TABLE moz_cookies(host TEXT, name TEXT, creationTime INTEGER);",
+            [("INSERT INTO moz_cookies VALUES('.github.com',?,?)", (n, int(t * 1e6)))
+             for n, t in (("user_session", me), ("later", new))])
+        (fp / "logins.json").write_text(json.dumps({"logins": [
+            {"hostname": f"https://p{i}.example.com", "timeCreated": int(t * 1000)} for i, t in people]}), "utf-8")
+        for i in core.scan_firefox("파이어폭스", root / "F", span):
+            if i.checked:
+                core._clean_firefox(i.action, i.data)
+        self.assertEqual([r[0] for r in core._query(fp / "cookies.sqlite", "SELECT name FROM moz_cookies")], ["later"])
+        self.assertEqual([x["hostname"][8:10] for x in json.loads((fp / "logins.json").read_text("utf-8"))["logins"]],
+                         ["p1", "p3"])
+
+        docs = root / "docs"                                       # 파일: 만든 시각과 고친 시각
+        docs.mkdir()
+        from unittest import mock
+        made = {"앞.txt": (old, old), "나.txt": (me, me), "뒤.txt": (new, new), "섞임.txt": (me, new)}
+        for name, (_, m) in made.items():
+            (docs / name).write_text("x", "utf-8")
+            os.utime(docs / name, (m, m))
+        order = {(docs / n).stat().st_ino: c for n, (c, _) in made.items()}
+        with mock.patch.object(core, "_created", lambda st: order[st.st_ino]):
+            files = {i.title: i for i in core.scan_files({"문서": docs}, span)[0]}
+        self.assertEqual(set(files), {"나.txt", "섞임.txt"})
+        self.assertTrue(files["나.txt"].data["new"])
+        self.assertFalse(files["섞임.txt"].data["new"])             # 뒤에 누가 고쳤으면 내 것이라 단정하지 않는다
+        with mock.patch.object(accounts, "_made", lambda p: me):
+            self.assertEqual(accounts._judge([docs / "나.txt"], span)[0], "내것")
+            self.assertEqual(accounts._judge([docs / "섞임.txt"], span)[0], "애매")
+
+    def test_picking_hours(self):
+        app = self.load_app()
+        from datetime import datetime
+        now = datetime(2026, 12, 23, 14, 0)
+        day = now.date()
+        s = app.make_span(day, (9, 0), (11, 30), now)
+        self.assertEqual(datetime.fromtimestamp(s), datetime(2026, 12, 23, 9, 0))
+        self.assertEqual(datetime.fromtimestamp(int(s.until)), datetime(2026, 12, 23, 11, 30, 59))
+        self.assertEqual(core.until_of(app.make_span(day, (9, 0), None, now)), core.FOREVER)
+        night = app.make_span(datetime(2026, 12, 22).date(), (23, 0), (1, 0), now)
+        self.assertEqual(datetime.fromtimestamp(int(night.until)).day, 23)          # 자정을 넘긴 경우
+        for bad in (((15, 0), None), ((9, 0), (15, 0)), ((24, 0), None), ((9, 0), (10, 60))):
+            with self.assertRaises(ValueError):
+                app.make_span(day, *bad, now)
+        self.assertFalse(app.same_span(s, app.make_span(day, (9, 0), None, now)))
+
+    def test_open_end_means_everything_until_now(self):
+        self.assertTrue(core.within(5, 1.0))
+        self.assertTrue(core.within(5, core.Span(1)))
+        self.assertFalse(core.within(5, core.Span(1, 4)))
 
 
 if __name__ == "__main__":

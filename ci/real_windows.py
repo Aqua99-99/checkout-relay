@@ -148,6 +148,9 @@ for name in found:
     check(f"{name}: 학교 사이트를 찾아 미리 체크", bool((x := by.get(f"학교 사이트 example.ac.kr ({name})")) and x.checked), strict=must)
     check(f"{name}: 앞사람 로그인은 체크하지 않음", bool(prev and not prev.checked), strict=must)
 check("이력서는 미리 체크", bool(by.get(resume.name) and by[resume.name].checked))
+early = core.scan(env, core.Span(start - 7200, start - 3600))[0]          # 아무도 안 쓴 시간을 고르면
+check("고른 시간 밖에 생긴 로그인은 체크하지 않음",
+      not [i for i in early if i.checked and i.title.endswith("(크롬)")])
 check("과제는 체크하지 않음", bool(by.get(homework.name) and not by[homework.name].checked))
 check("앞사람 파일은 목록에 없음", f"{PREV}.txt" not in by)
 

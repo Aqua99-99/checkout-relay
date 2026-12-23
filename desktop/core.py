@@ -56,6 +56,26 @@ def _host(url):
     return re.sub(r"^[a-z]+://", "", str(url or "")).split("/")[0].split(":")[0].lstrip(".")
 
 
+FOREVER = 4102444800                # 2100년. '까지'를 정하지 않았을 때
+
+
+class Span(float):
+    """내가 쓴 시간. 값은 '부터'이고 until이 '까지'. 까지가 없으면 지금까지 전부."""
+
+    def __new__(cls, start, until=None):
+        self = super().__new__(cls, start)
+        self.until = FOREVER if until is None else until
+        return self
+
+
+def until_of(start):
+    return getattr(start, "until", FOREVER)
+
+
+def within(t, start):
+    return start <= t <= until_of(start)
+
+
 @dataclass
 class Env:
     """어디를 뒤질지 모아둔 것. 자동 검사에서는 시험용 폴더를 가리킨다."""
@@ -149,24 +169,85 @@ def _run(args, timeout=15):
                           timeout=timeout, creationflags=flags)
 
 
-def session_start():
-    """윈도우에 로그인한 시각. 알 수 없으면 지금부터 1시간 전."""
-    return session_start_info()[0]
+def _logon_time():
+    """윈도우가 기억하는 이 세션의 로그인 시각. 탐색기가 다시 켜져도 바뀌지 않는다."""
+    import ctypes
+    from ctypes import wintypes
+
+    class WTSINFO(ctypes.Structure):
+        _fields_ = [("State", wintypes.DWORD), ("SessionId", wintypes.DWORD), ("Traffic", wintypes.DWORD * 6),
+                    ("Station", wintypes.WCHAR * 32), ("Domain", wintypes.WCHAR * 17), ("User", wintypes.WCHAR * 21),
+                    ("ConnectTime", ctypes.c_int64), ("DisconnectTime", ctypes.c_int64),
+                    ("LastInputTime", ctypes.c_int64), ("LogonTime", ctypes.c_int64), ("CurrentTime", ctypes.c_int64)]
+    api = ctypes.WinDLL("wtsapi32")
+    api.WTSQuerySessionInformationW.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_int,
+                                                ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD)]
+    api.WTSFreeMemory.argtypes = [ctypes.c_void_p]
+    box, size = ctypes.c_void_p(), wintypes.DWORD()
+    if not api.WTSQuerySessionInformationW(None, 0xFFFFFFFF, 24, ctypes.byref(box), ctypes.byref(size)):
+        return 0
+    try:
+        if size.value < ctypes.sizeof(WTSINFO):
+            return 0
+        t = ctypes.cast(box, ctypes.POINTER(WTSINFO)).contents.LogonTime
+        return t / 10_000_000 - EPOCH_GAP if t > 0 else 0
+    finally:
+        api.WTSFreeMemory(box)
 
 
-def session_start_info():
+def _explorer_start():
+    ps = ("$s=(Get-Process -Id $PID).SessionId;"
+          "$t=(Get-Process explorer | ? SessionId -eq $s | sort StartTime | select -First 1).StartTime;"
+          "[DateTimeOffset]::new($t).ToUnixTimeSeconds()")
+    return float(_run(["powershell", "-NoProfile", "-Command", ps]).stdout.strip())
+
+
+def _event_time(xml):
+    """윈도우 이벤트 한 건에서 시각만 꺼낸다."""
+    found = re.search(r"SystemTime=['\"](\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", xml)
+    return datetime.fromisoformat(found.group(1) + "+00:00").timestamp() if found else 0
+
+
+def _last_event(provider, number):
+    """시스템 이벤트 로그에서 가장 최근 한 건의 시각. 읽기만 하고 지우지 않는다."""
+    query = f"*[System[Provider[@Name='{provider}'] and (EventID={number})]]"
+    return _event_time(_run(["wevtutil", "qe", "System", f"/q:{query}", "/c:1", "/rd:true", "/f:xml"]).stdout)
+
+
+def start_points():
+    """내가 쓰기 시작했을 만한 시각들. {"켬": 시각, "로그인": 시각, "깨움": 시각} 중 알아낸 것만.
+    윈도우의 '빠른 시작' 때문에 켜져 있던 시간을 재는 방법은 틀릴 수 있어, 부팅 기록을 본다."""
+    if sys.platform != "win32":
+        return {}
+    points, now = {}, time.time()
+    for name, ways in (
+            ("켬", [lambda: _last_event("Microsoft-Windows-Kernel-Boot", 27)]),
+            ("로그인", [_logon_time, _explorer_start]),
+            ("깨움", [lambda: _last_event("Microsoft-Windows-Power-Troubleshooter", 1)])):
+        for way in ways:
+            try:
+                t = way()
+            except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+                continue
+            if 0 < t <= now:
+                points[name] = t
+                break
+    # 로그인보다 먼저 깨어난 것은 내가 앉은 시각과 상관없다
+    if points.get("깨움", 0) <= points.get("로그인", 0) + 60:
+        points.pop("깨움", None)
+    return points
+
+
+def session_start_info(points=None):
     """돌려주는 값: (시각, 실제로 찾았는지). 못 찾았으면 화면에서 알려야 한다."""
-    if sys.platform == "win32":
-        ps = ("$s=(Get-Process -Id $PID).SessionId;"
-              "$t=(Get-Process explorer | ? SessionId -eq $s | sort StartTime | select -First 1).StartTime;"
-              "[DateTimeOffset]::new($t).ToUnixTimeSeconds()")
-        try:
-            t = float(_run(["powershell", "-NoProfile", "-Command", ps]).stdout.strip())
-            if 0 < t <= time.time():
-                return t, True
-        except (ValueError, OSError, subprocess.SubprocessError):
-            pass
+    points = start_points() if points is None else points
+    if "로그인" in points:
+        return points["로그인"], True
     return time.time() - 3600, False
+
+
+def session_start():
+    return session_start_info()[0]
 
 
 APPS = {"chrome.exe": "크롬", "msedge.exe": "엣지", "whale.exe": "웨일", "brave.exe": "브레이브",
@@ -288,8 +369,8 @@ def _touched(path, start):
     """파일이면 그 파일이, 폴더면 안의 파일 중 하나가 시작 시각 이후에 바뀌었는지."""
     try:
         if path.is_file():
-            return path.stat().st_mtime >= start
-        return path.is_dir() and any(f.is_file() and f.stat().st_mtime >= start for f in path.rglob("*"))
+            return within(path.stat().st_mtime, start)
+        return path.is_dir() and any(f.is_file() and within(f.stat().st_mtime, start) for f in path.rglob("*"))
     except OSError:
         return False
 
@@ -300,7 +381,7 @@ PAY_TABLES = [
 ]
 
 
-def _cookie_items(rows, since, key, where, base, prefix, unix=None):
+def _cookie_items(rows, since, until, key, where, base, prefix, unix=None):
     """rows = [(도메인, 쿠키 이름, 만든 시각)]. since와 만든 시각은 같은 단위여야 한다.
     unix는 그 단위를 보통 시각(초)으로 바꾸는 함수. 문장에 '언제'를 넣는 데 쓴다."""
     unix = unix or from_chrome
@@ -310,28 +391,28 @@ def _cookie_items(rows, since, key, where, base, prefix, unix=None):
         if not hit:
             continue
         known.append(domain)
-        last = max(r[2] for r in hit)
-        mine = last >= since
+        ours = [r[2] for r in hit if since <= r[2] <= until]
+        mine, last = bool(ours), max(ours or [r[2] for r in hit])
         items.append(Item(
             f"cookie:{key}:{domain}", "로그인", f"{site} 로그인 ({where})",
             HIGH if mine else ASK,
             f"{when(unix(last))}에 {where}에서 {site}에 로그인한 상태가 그대로 남아 있어요. "
             f"지우지 않으면 다음 사람이 비밀번호 없이 내 {site} 계정을 쓸 수 있어요" if mine
-            else f"{when(unix(last))}에 생긴 로그인이라 내가 앉기 전부터 있던 거예요. "
-                 "앞사람 것일 수 있어 체크하지 않았어요. 내 것이면 체크하세요",
+            else f"{when(unix(last))}에 생긴 로그인이라 내가 {'일어난 뒤에 생긴' if last > until else '앉기 전부터 있던'} 거예요. "
+                 f"{'다른 사람' if last > until else '앞사람'} 것일 수 있어 체크하지 않았어요. 내 것이면 체크하세요",
             mine, prefix + "cookies", {**base, "domain": domain, "mine": mine}))
     # 학교 사이트는 쿠키 이름을 몰라도 따로 보여준다. 포털과 LMS는 성적·개인정보로 이어진다
     school = sorted({".".join(r[0].lstrip(".").split(".")[-3:]) for r in rows
-                     if r[2] >= since and _same_site(r[0], "ac.kr")})
+                     if since <= r[2] <= until and _same_site(r[0], "ac.kr")})
     for domain in school:
-        last = max(r[2] for r in rows if _same_site(r[0], domain))
+        last = max(r[2] for r in rows if _same_site(r[0], domain) and since <= r[2] <= until)
         known.append(domain)
         items.append(Item(
             f"cookie:{key}:{domain}", "로그인", f"학교 사이트 {domain} ({where})", HIGH,
             f"{when(unix(last))}에 {where}에서 학교 사이트를 쓴 정보가 남아 있어요. "
             "로그아웃하지 않았다면 다음 사람이 내 포털, 성적, 과제 제출함에 들어갈 수 있어요",
             True, prefix + "cookies", {**base, "domain": domain, "mine": True}))
-    others = [r for r in rows if r[2] >= since and not any(_same_site(r[0], d) for d in known)]
+    others = [r for r in rows if since <= r[2] <= until and not any(_same_site(r[0], d) for d in known)]
     if others:
         sites = {r[0].lstrip(".") for r in others}
         items.append(Item(
@@ -344,15 +425,16 @@ def _cookie_items(rows, since, key, where, base, prefix, unix=None):
 
 def scan_browser(name, root, start):
     items = []
-    since = to_chrome(start)
+    since, until = to_chrome(start), to_chrome(getattr(start, "until", FOREVER))
+    secs = (int(start), int(getattr(start, "until", FOREVER)))
     for prof in _profiles(root):
         where = name if prof.name == "Default" or prof == root else f"{name} {prof.name}"
         key = f"{name}/{prof.name}"
-        base = {"profile": str(prof), "since": since}
+        base = {"profile": str(prof), "since": since, "until": until}
 
         # 1) 사이트 로그인
         rows = _query(_cookie_db(prof), "SELECT host_key, name, creation_utc FROM cookies")
-        items += _cookie_items(rows, since, key, where, base, "")
+        items += _cookie_items(rows, since, until, key, where, base, "")
 
         # 2) 브라우저 자체에 로그인한 계정
         if _browser_accounts(prof):
@@ -364,12 +446,13 @@ def scan_browser(name, root, start):
         # 3) 저장된 비밀번호 (값은 읽지 않고 개수만 센다)
         dates = [r[0] for db in LOGIN_DBS for r in
                  _query(prof / db, "SELECT date_created FROM logins WHERE blacklisted_by_user=0")]
-        mine = sum(d >= since for d in dates)
+        mine = sum(since <= d <= until for d in dates)
+        before = sum(d < since for d in dates)
         never = sum(len(_query(prof / db, "SELECT 1 FROM logins WHERE blacklisted_by_user=1"
-                                          " AND date_created>=?", (since,))) for db in LOGIN_DBS)
+                                          " AND date_created BETWEEN ? AND ?", (since, until))) for db in LOGIN_DBS)
         # 어느 사이트인지만 읽는다. 아이디와 비밀번호 값은 읽지 않는다
         sites = some(_host(r[0]) for db in LOGIN_DBS for r in _query(
-            prof / db, "SELECT origin_url FROM logins WHERE date_created>=?", (since,)))
+            prof / db, "SELECT origin_url FROM logins WHERE date_created BETWEEN ? AND ?", (since, until)))
         if mine:
             items.append(Item(
                 f"pw:{key}", "로그인", f"저장된 비밀번호 {mine}개 ({where})", HIGH,
@@ -382,15 +465,15 @@ def scan_browser(name, root, start):
                 f"{sites}에서 비밀번호 저장을 거절한 기록이에요. "
                 "비밀번호는 없지만 내가 어느 사이트에 로그인했는지 설정 화면에 보여요",
                 True, "passwords", base))
-        if len(dates) > mine:
+        if before:
             items.append(Item(
-                f"pw-old:{key}", "로그인", f"이전에 저장된 비밀번호 {len(dates) - mine}개 ({where})", ASK,
+                f"pw-old:{key}", "로그인", f"이전에 저장된 비밀번호 {before}개 ({where})", ASK,
                 "내가 앉기 전에 저장된 비밀번호라 앞사람 것으로 보고 체크하지 않았어요. "
                 "예전에 내가 저장한 것이면 체크하세요", False, "passwords_old", base))
 
         # 4) 자동완성, 방문 기록
         n = len(_query(prof / "Web Data",
-                       "SELECT 1 FROM autofill WHERE date_created>=?", (int(start),)))
+                       "SELECT 1 FROM autofill WHERE date_created BETWEEN ? AND ?", secs))
         if n:
             items.append(Item(
                 f"autofill:{key}", "브라우저", f"입력칸 자동완성 {n}개 ({where})", MID,
@@ -398,15 +481,15 @@ def scan_browser(name, root, start):
                 "다음 사람이 같은 칸을 누르면 내 이름, 아이디, 전화번호가 추천으로 떠요",
                 True, "autofill", base))
         for table, name, level, why in PAY_TABLES:
-            n = len(_query(prof / "Web Data", f"SELECT 1 FROM {table} WHERE date_modified>=?", (int(start),)))
+            n = len(_query(prof / "Web Data", f"SELECT 1 FROM {table} WHERE date_modified BETWEEN ? AND ?", secs))
             if n:
                 items.append(Item(
                     f"{table}:{key}", "로그인" if level == HIGH else "브라우저", f"저장된 {name} {n}개 ({where})", level,
                     f"이번에 결제나 신청을 하면서 {where}에 저장한 {name}예요. {why}", True, "pay",
                     {**base, "table": table}))
-        times = [r[0] for r in _query(prof / "History", "SELECT visit_time FROM visits WHERE visit_time>=?", (since,))]
+        times = [r[0] for r in _query(prof / "History", "SELECT visit_time FROM visits WHERE visit_time BETWEEN ? AND ?", (since, until))]
         visits = len(times)
-        downs = len(_query(prof / "History", "SELECT 1 FROM downloads WHERE start_time>=?", (since,)))
+        downs = len(_query(prof / "History", "SELECT 1 FROM downloads WHERE start_time BETWEEN ? AND ?", (since, until)))
         if visits or downs:
             span = _span(from_chrome(min(times)), from_chrome(max(times))) if times else "이번에 "
             items.append(Item(
@@ -415,7 +498,7 @@ def scan_browser(name, root, start):
                 "다음 사람이 기록 화면이나 주소창 추천에서 내가 어디에 들어가고 무엇을 검색했는지 볼 수 있어요",
                 True, "history", base))
         stores = [s for s in SITE_STORES if _touched(prof / s, start)]
-        if _query(prof / LOCAL_DB, "SELECT 1 FROM maps WHERE last_modified>=?", (since,)):
+        if _query(prof / LOCAL_DB, "SELECT 1 FROM maps WHERE last_modified BETWEEN ? AND ?", (since, until)):
             stores.append(LOCAL_DB)
         if stores:
             items.append(Item(
@@ -438,12 +521,12 @@ def _remove_recent(path, start):
     path = Path(path)
     try:
         if path.is_symlink() or path.is_file():
-            if path.stat().st_mtime >= start:
+            if within(path.stat().st_mtime, start):
                 path.unlink()
         elif path.is_dir():
             for f in sorted(path.rglob("*"), reverse=True):
                 try:
-                    if (f.is_symlink() or f.is_file()) and f.stat().st_mtime >= start:
+                    if (f.is_symlink() or f.is_file()) and within(f.stat().st_mtime, start):
                         f.unlink()
                     elif f.is_dir() and not any(f.iterdir()):
                         f.rmdir()
@@ -454,37 +537,39 @@ def _remove_recent(path, start):
 
 
 def _clean_browser(action, d):
-    prof, since = Path(d["profile"]), d["since"]
+    prof, since, until = Path(d["profile"]), d["since"], d["until"]
+    span = Span(from_chrome(since), from_chrome(until))
+    secs = (int(span), int(span.until))
     if action == "cookies":
         dom = d["domain"]
         # 내 로그인으로 판단된 경우 이번 세션에 생긴 쿠키만, 앞사람 것으로
         # 표시된 항목을 사람이 직접 체크한 경우에만 도메인 전체를 지운다.
-        scope = " AND creation_utc>=?" if d.get("mine") else ""
-        args = (dom, "%." + dom, since) if d.get("mine") else (dom, "%." + dom)
+        scope = " AND creation_utc BETWEEN ? AND ?" if d.get("mine") else ""
+        args = (dom, "%." + dom, since, until) if d.get("mine") else (dom, "%." + dom)
         _execute(_cookie_db(prof), [(
             f"DELETE FROM cookies WHERE (host_key=? OR host_key LIKE ?){scope}", args)])
     elif action == "cookies_rest":
         keep = d["keep"]
         cond = "".join(" AND host_key<>? AND host_key NOT LIKE ?" for _ in keep)
-        args = [since] + [a for k in keep for a in (k, "%." + k)]
-        _execute(_cookie_db(prof), [(f"DELETE FROM cookies WHERE creation_utc>=?{cond}", args)])
+        args = [since, until] + [a for k in keep for a in (k, "%." + k)]
+        _execute(_cookie_db(prof), [(f"DELETE FROM cookies WHERE creation_utc BETWEEN ? AND ?{cond}", args)])
     elif action in ("passwords", "passwords_old"):
         orphan = "NOT IN (SELECT id FROM logins)"
         tail = [(f"DELETE FROM password_notes WHERE parent_id {orphan}", ()),
                 (f"DELETE FROM insecure_credentials WHERE parent_id {orphan}", ())]
         if action == "passwords":       # 이번 세션 것: '저장 안 함'을 누른 사이트와 저장 창 기록까지
-            head = [("DELETE FROM logins WHERE date_created>=?", (since,)),
-                    ("DELETE FROM stats WHERE update_time>=?", (since,))]
+            head = [("DELETE FROM logins WHERE date_created BETWEEN ? AND ?", (since, until)),
+                    ("DELETE FROM stats WHERE update_time BETWEEN ? AND ?", (since, until))]
         else:
             head = [("DELETE FROM logins WHERE blacklisted_by_user=0 AND date_created<?", (since,))]
         for db in LOGIN_DBS:
             _execute(prof / db, head + tail)
     elif action == "autofill":
         _execute(prof / "Web Data", [(
-            "DELETE FROM autofill WHERE date_created>=?", (int(from_chrome(since)),))])
+            "DELETE FROM autofill WHERE date_created BETWEEN ? AND ?", secs)])
     elif action == "pay" and d["table"] in [t[0] for t in PAY_TABLES]:
         _execute(prof / "Web Data", [
-            (f"DELETE FROM {d['table']} WHERE date_modified>=?", (int(from_chrome(since)),)),
+            (f"DELETE FROM {d['table']} WHERE date_modified BETWEEN ? AND ?", secs),
             ("DELETE FROM address_type_tokens WHERE guid NOT IN (SELECT guid FROM addresses)", ()),
             ("DELETE FROM local_stored_cvc WHERE guid NOT IN (SELECT guid FROM credit_cards)", ()),
         ])
@@ -493,9 +578,14 @@ def _clean_browser(action, d):
         _execute(prof / "History", [
             # 이번에만 들른 주소를 먼저 지운다. 앞사람도 들렀던 주소와,
             # 전부터 방문 없이 남아 있던 주소(앞사람 것)는 건드리지 않는다.
-            ("DELETE FROM urls WHERE id IN (SELECT url FROM visits WHERE visit_time>=?)"
-             " AND id NOT IN (SELECT url FROM visits WHERE visit_time<?)", (since, since)),
-            ("DELETE FROM visits WHERE visit_time>=?", (since,)),
+            ("DELETE FROM urls WHERE id IN (SELECT url FROM visits WHERE visit_time BETWEEN ? AND ?)"
+             " AND id NOT IN (SELECT url FROM visits WHERE visit_time NOT BETWEEN ? AND ?)", (since, until, since, until)),
+            # 다른 사람도 들렀던 주소는 내 방문을 뺀 수와 마지막 시각으로 되돌린다
+            ("UPDATE urls SET visit_count=(SELECT COUNT(*) FROM visits WHERE visits.url=urls.id"
+             " AND visit_time NOT BETWEEN ? AND ?), last_visit_time=(SELECT MAX(visit_time) FROM visits"
+             " WHERE visits.url=urls.id AND visit_time NOT BETWEEN ? AND ?)"
+             " WHERE id IN (SELECT url FROM visits WHERE visit_time BETWEEN ? AND ?)", (since, until) * 3),
+            ("DELETE FROM visits WHERE visit_time BETWEEN ? AND ?", (since, until)),
             # 방문에 딸린 표: 검색어, 페이지 분류, 묶음(여정) 이름이 여기에 남는다
             (f"DELETE FROM visit_source WHERE id {gone}", ()),
             (f"DELETE FROM content_annotations WHERE visit_id {gone}", ()),
@@ -504,39 +594,35 @@ def _clean_browser(action, d):
             (f"DELETE FROM cluster_visit_duplicates WHERE visit_id {gone} OR duplicate_visit_id {gone}", ()),
             ("DELETE FROM clusters WHERE cluster_id NOT IN (SELECT cluster_id FROM clusters_and_visits)", ()),
             ("DELETE FROM cluster_keywords WHERE cluster_id NOT IN (SELECT cluster_id FROM clusters)", ()),
-            # 앞사람도 들렀던 주소는 방문 수와 마지막 시각을 되돌린다
-            ("UPDATE urls SET visit_count=(SELECT COUNT(*) FROM visits WHERE visits.url=urls.id),"
-             " last_visit_time=(SELECT MAX(visit_time) FROM visits WHERE visits.url=urls.id)"
-             " WHERE last_visit_time>=?", (since,)),
             ("DELETE FROM keyword_search_terms WHERE url_id NOT IN (SELECT id FROM urls)", ()),
             ("DELETE FROM segments WHERE url_id NOT IN (SELECT id FROM urls)", ()),
             ("DELETE FROM segment_usage WHERE segment_id NOT IN (SELECT id FROM segments)", ()),
             ("DELETE FROM visited_links WHERE link_url_id NOT IN (SELECT id FROM urls)", ()),
-            ("DELETE FROM downloads WHERE start_time>=?", (since,)),
+            ("DELETE FROM downloads WHERE start_time BETWEEN ? AND ?", (since, until)),
             ("DELETE FROM downloads_url_chains WHERE id NOT IN (SELECT id FROM downloads)", ()),
             ("DELETE FROM downloads_slices WHERE download_id NOT IN (SELECT id FROM downloads)", ()),
         ])
         # 크롬이 추천 기능에 쓰려고 따로 적어두는 방문 주소 (프로필 밖, 브라우저 폴더에 있다)
         _execute(prof.parent / "segmentation_platform" / "ukm_db", [
-            ("DELETE FROM urls WHERE last_timestamp>=?", (since,)),
-            ("DELETE FROM metrics WHERE event_timestamp>=?", (since,)),
-            ("DELETE FROM uma_metrics WHERE event_timestamp>=?", (since,)),
+            ("DELETE FROM urls WHERE last_timestamp BETWEEN ? AND ?", (since, until)),
+            ("DELETE FROM metrics WHERE event_timestamp BETWEEN ? AND ?", (since, until)),
+            ("DELETE FROM uma_metrics WHERE event_timestamp BETWEEN ? AND ?", (since, until)),
         ])
-        _forget_sites_in_preferences(prof, since)
-        for name in ("Sessions", "Sessions_Encrypted", "Cache"):   # 열었던 탭 복원, 이미지 캐시 (이번 것만)
-            _remove_recent(prof / name, from_chrome(since))
-        for name in ("Top Sites", "Favicons", "Shortcuts", "Visited Links"):
-            _remove_recent(prof / name, from_chrome(since))
+        _forget_sites_in_preferences(prof, since, until)
+        for name in ("Sessions", "Sessions_Encrypted", "Cache",
+                     "Top Sites", "Favicons", "Shortcuts", "Visited Links"):
+            # 열었던 탭, 캐시처럼 저절로 다시 생기는 것. 뒷사람 것과 한 파일에 섞이므로 '까지' 뒤에 바뀐 파일도 지운다.
+            _remove_recent(prof / name, Span(span))
     elif action == "stores":
         for name in d["stores"]:
             if name == LOCAL_DB:
                 _execute(prof / name, [
-                    ("DELETE FROM maps WHERE last_modified>=?", (since,)),
+                    ("DELETE FROM maps WHERE last_modified BETWEEN ? AND ?", (since, until)),
                     ("DELETE FROM map_entries WHERE map_id NOT IN (SELECT row_id FROM maps)", ()),
                 ])
             elif name in SITE_STORES:                # 목록 밖 이름은 건드리지 않는다
                 for tail in SIDE:
-                    _remove_recent(prof / (name + tail), from_chrome(since))
+                    _remove_recent(prof / (name + tail), span)
     elif action == "account":
         _execute(prof / "Web Data", [("DELETE FROM token_service", ())])
         for name in ("Preferences", "Secure Preferences"):
@@ -551,7 +637,7 @@ def _clean_browser(action, d):
             path.write_text(json.dumps(pref, ensure_ascii=False), "utf-8")
 
 
-def _forget_sites_in_preferences(prof, since):
+def _forget_sites_in_preferences(prof, since, until):
     """크롬은 설정 파일에도 '사이트별 기록'(얼마나 자주 들렀는지 등)을 시각과 함께 적는다.
     이번 세션에 적힌 사이트만 뺀다. 파일을 못 읽으면 건드리지 않는다."""
     path = prof / "Preferences"
@@ -567,7 +653,7 @@ def _forget_sites_in_preferences(prof, since):
         for site in list(sites):
             info = sites[site]
             try:
-                recent = int(info.get("last_modified", 0)) >= since
+                recent = since <= int(info.get("last_modified", 0)) <= until
             except (AttributeError, TypeError, ValueError):
                 continue
             if recent:
@@ -591,14 +677,14 @@ def _ff_logins(prof):
 
 
 def scan_firefox(name, root, start):
-    items, since = [], int(start * 1_000_000)
+    items, since, until = [], int(start * 1_000_000), int(getattr(start, "until", FOREVER) * 1_000_000)
     profs = [p for p in sorted(root.iterdir()) if p.is_dir()] if root.is_dir() else []
     for prof in profs:
         where = name if len(profs) == 1 else f"{name} {prof.name.split('.', 1)[-1]}"
         key = f"{name}/{prof.name}"
-        base = {"profile": str(prof), "since": since}
+        base = {"profile": str(prof), "since": since, "until": until}
         rows = _query(prof / "cookies.sqlite", "SELECT host, name, creationTime FROM moz_cookies")
-        items += _cookie_items(rows, since, key, where, base, "ff_", lambda v: v / 1_000_000)
+        items += _cookie_items(rows, since, until, key, where, base, "ff_", lambda v: v / 1_000_000)
         if (prof / "signedInUser.json").is_file():
             items.append(Item(
                 f"account:{key}", "로그인", f"브라우저 계정 연결 ({where})", ASK,
@@ -606,21 +692,22 @@ def scan_firefox(name, root, start):
                 False, "ff_account", base))
         logins = _ff_logins(prof)
         dates = [x.get("timeCreated", 0) * 1000 for x in logins]
-        mine = sum(d >= since for d in dates)
+        mine = sum(since <= d <= until for d in dates)
+        before = sum(d < since for d in dates)
         if mine:
-            sites = some(_host(x.get("hostname")) for x in logins if x.get("timeCreated", 0) * 1000 >= since)
+            sites = some(_host(x.get("hostname")) for x in logins if since <= x.get("timeCreated", 0) * 1000 <= until)
             items.append(Item(
                 f"pw:{key}", "로그인", f"저장된 비밀번호 {mine}개 ({where})", HIGH,
                 f"이번에 로그인하면서 {sites} 비밀번호를 {where}에 저장했어요. "
                 "지우지 않으면 다음 사람이 로그인 칸을 누르기만 해도 자동으로 채워져요",
                 True, "ff_passwords", base))
-        if len(dates) > mine:
+        if before:
             items.append(Item(
-                f"pw-old:{key}", "로그인", f"이전에 저장된 비밀번호 {len(dates) - mine}개 ({where})", ASK,
+                f"pw-old:{key}", "로그인", f"이전에 저장된 비밀번호 {before}개 ({where})", ASK,
                 "내가 앉기 전에 저장된 비밀번호라 앞사람 것으로 보고 체크하지 않았어요. "
                 "예전에 내가 저장한 것이면 체크하세요", False, "ff_passwords_old", base))
         n = len(_query(prof / "formhistory.sqlite",
-                       "SELECT 1 FROM moz_formhistory WHERE firstUsed>=?", (since,)))
+                       "SELECT 1 FROM moz_formhistory WHERE firstUsed BETWEEN ? AND ?", (since, until)))
         if n:
             items.append(Item(
                 f"autofill:{key}", "브라우저", f"입력칸 자동완성 {n}개 ({where})", MID,
@@ -628,7 +715,7 @@ def scan_firefox(name, root, start):
                 "다음 사람이 같은 칸을 누르면 내 이름, 아이디, 전화번호가 추천으로 떠요",
                 True, "ff_autofill", base))
         times = [r[0] for r in _query(prof / "places.sqlite",
-                                      "SELECT visit_date FROM moz_historyvisits WHERE visit_date>=?", (since,))]
+                                      "SELECT visit_date FROM moz_historyvisits WHERE visit_date BETWEEN ? AND ?", (since, until))]
         n = len(times)
         if n:
             items.append(Item(
@@ -637,7 +724,7 @@ def scan_firefox(name, root, start):
                 "다음 사람이 기록 화면이나 주소창 추천에서 내가 어디에 들어가고 무엇을 검색했는지 볼 수 있어요",
                 True, "ff_history", base))
         store = prof / "storage" / "default"
-        if store.is_dir() and any(f.is_file() and f.stat().st_mtime >= start and "http" in str(f)
+        if store.is_dir() and any(f.is_file() and within(f.stat().st_mtime, start) and "http" in str(f)
                                   for f in store.rglob("*")):
             items.append(Item(
                 f"store:{key}", "브라우저", f"사이트 저장 데이터 ({where})", MID,
@@ -648,31 +735,37 @@ def scan_firefox(name, root, start):
 
 
 def _clean_firefox(action, d):
-    prof, since = Path(d["profile"]), d["since"]
+    prof, since, until = Path(d["profile"]), d["since"], d["until"]
+    span = Span(since / 1_000_000, until / 1_000_000)
     if action == "ff_cookies":
         dom = d["domain"]
-        scope = " AND creationTime>=?" if d.get("mine") else ""
-        args = (dom, "%." + dom, since) if d.get("mine") else (dom, "%." + dom)
+        scope = " AND creationTime BETWEEN ? AND ?" if d.get("mine") else ""
+        args = (dom, "%." + dom, since, until) if d.get("mine") else (dom, "%." + dom)
         _execute(prof / "cookies.sqlite", [(
             f"DELETE FROM moz_cookies WHERE (host=? OR host LIKE ?){scope}", args)])
     elif action == "ff_cookies_rest":
         cond = "".join(" AND host<>? AND host NOT LIKE ?" for _ in d["keep"])
-        args = [since] + [a for k in d["keep"] for a in (k, "%." + k)]
-        _execute(prof / "cookies.sqlite", [(f"DELETE FROM moz_cookies WHERE creationTime>=?{cond}", args)])
+        args = [since, until] + [a for k in d["keep"] for a in (k, "%." + k)]
+        _execute(prof / "cookies.sqlite", [(f"DELETE FROM moz_cookies WHERE creationTime BETWEEN ? AND ?{cond}", args)])
     elif action in ("ff_passwords", "ff_passwords_old"):
         for name in FF_LOGINS:
             path = prof / name
             if path.is_file():
                 box = json.loads(path.read_text("utf-8"))
-                box["logins"] = [x for x in box.get("logins", []) if
-                                 (x.get("timeCreated", 0) * 1000 >= since) != (action == "ff_passwords")]
+                drop = (lambda t: since <= t <= until) if action == "ff_passwords" else (lambda t: t < since)
+                box["logins"] = [x for x in box.get("logins", []) if not drop(x.get("timeCreated", 0) * 1000)]
                 path.write_text(json.dumps(box), "utf-8")
     elif action == "ff_autofill":
         _execute(prof / "formhistory.sqlite", [(
-            "DELETE FROM moz_formhistory WHERE firstUsed>=?", (since,))])
+            "DELETE FROM moz_formhistory WHERE firstUsed BETWEEN ? AND ?", (since, until))])
     elif action == "ff_history":
         _execute(prof / "places.sqlite", [
-            ("DELETE FROM moz_historyvisits WHERE visit_date>=?", (since,)),
+            # 다른 사람도 들렀던 주소는 내 방문을 뺀 수와 마지막 시각으로 되돌린다
+            ("UPDATE moz_places SET visit_count=(SELECT COUNT(*) FROM moz_historyvisits WHERE place_id=moz_places.id"
+             " AND visit_date NOT BETWEEN ? AND ?), last_visit_date=(SELECT MAX(visit_date) FROM moz_historyvisits"
+             " WHERE place_id=moz_places.id AND visit_date NOT BETWEEN ? AND ?)"
+             " WHERE id IN (SELECT place_id FROM moz_historyvisits WHERE visit_date BETWEEN ? AND ?)", (since, until) * 3),
+            ("DELETE FROM moz_historyvisits WHERE visit_date BETWEEN ? AND ?", (since, until)),
             # 북마크된 주소는 남긴다
             ("DELETE FROM moz_places WHERE id NOT IN (SELECT place_id FROM moz_historyvisits)"
              " AND id NOT IN (SELECT fk FROM moz_bookmarks WHERE fk IS NOT NULL)", ()),
@@ -683,17 +776,13 @@ def _clean_firefox(action, d):
              " (SELECT search_query_id FROM moz_places_metadata WHERE search_query_id IS NOT NULL)", ()),
             ("DELETE FROM moz_origins WHERE id NOT IN"
              " (SELECT origin_id FROM moz_places WHERE origin_id IS NOT NULL)", ()),
-            # 앞사람도 들렀던 주소는 방문 수와 마지막 시각을 되돌린다
-            ("UPDATE moz_places SET visit_count=(SELECT COUNT(*) FROM moz_historyvisits WHERE place_id=moz_places.id),"
-             " last_visit_date=(SELECT MAX(visit_date) FROM moz_historyvisits WHERE place_id=moz_places.id)"
-             " WHERE last_visit_date>=?", (since,)),
         ])
         for name in ("sessionstore.jsonlz4", "sessionstore-backups", "favicons.sqlite"):
-            _remove_recent(prof / name, since / 1_000_000)
+            _remove_recent(prof / name, Span(span))       # 크롬과 같은 까닭
     elif action == "ff_stores":
         for p in (prof / "storage" / "default").glob("http*"):   # 브라우저 자체 데이터는 둔다
-            _remove_recent(p, since / 1_000_000)
-        _remove_recent(prof / "webappsstore.sqlite", since / 1_000_000)
+            _remove_recent(p, span)
+        _remove_recent(prof / "webappsstore.sqlite", span)
     elif action == "ff_account":
         _remove(prof / "signedInUser.json")
 
@@ -710,19 +799,21 @@ def scan_kakao(root, start):
     items = []
     files = _kakao_login_files(root)
     if files:
-        last = max(f.stat().st_mtime for f in files)
-        mine = last >= start
+        times = [f.stat().st_mtime for f in files]
+        ours = [t for t in times if within(t, start)]
+        # 마지막으로 바뀐 것이 내 시간 밖이면 다른 사람이 그 뒤에 로그인한 것일 수 있다
+        mine, last = bool(ours) and max(times) == max(ours), max(times)
         items.append(Item(
             "kakao:login", "로그인", "카카오톡 로그인 정보", HIGH if mine else ASK,
             f"{when(last)}에 이 PC에서 카카오톡에 로그인한 정보가 남아 있어요. "
             "지우지 않으면 다음 사람이 카톡을 켰을 때 내 계정이 뜨거나 자동으로 로그인될 수 있어요" if mine
-            else f"{when(last)}에 저장된 카톡 정보라 내가 앉기 전부터 있던 거예요. "
-                 "앞사람 것일 수 있어 체크하지 않았어요",
+            else f"{when(last)}에 저장된 카톡 정보라 내가 쓴 시간에 생긴 것이 아니에요. "
+                 "다른 사람 것일 수 있어 체크하지 않았어요",
             mine, "kakao_login", {"root": str(root), "mine": mine, "start": start}))
     users = root / "users"
     chats = [d for d in users.iterdir() if d.is_dir() and not d.is_symlink()] if users.is_dir() else []
     recent = [d for d in chats
-              if any(f.is_file() and f.stat().st_mtime >= start for f in d.rglob("*"))]
+              if any(f.is_file() and within(f.stat().st_mtime, start) for f in d.rglob("*"))]
     if recent:
         items.append(Item(
             "kakao:chats", "로그인", "이 PC에 저장된 카톡 대화", ASK,
@@ -872,20 +963,24 @@ def scan_files(folders, start, own_dir=None):
                     st = path.stat()
                 except OSError:
                     continue
-                new = _created(st) >= start
-                if not new and st.st_mtime < start:
+                later = st.st_mtime > getattr(start, "until", FOREVER)   # 내가 일어난 뒤에 누가 고쳤다
+                new = within(_created(st), start)
+                if not new and not within(st.st_mtime, start):
                     continue                  # 앞사람 파일
                 if len(items) >= MAX_FILES:
                     return items, True
                 seen.add(path)
+                what = "새로 생긴" if new else "있던 것을 이번에 고친"
+                if later:
+                    what, new = "생겼지만 내가 쓴 시간 뒤에 또 고쳐진", False
                 text = read_text(path)
                 pii, masked = find_pii(text or "")
                 items.append(Item(
                     f"file:{path}", "파일", name, ASK, "", False, "file",
                     {"path": str(path), "folder": label, "size": st.st_size, "mtime": st.st_mtime,
-                     "new": new, "pii": pii, "readable": text is not None,
-                     "context": f"{when(_created(st) if new else st.st_mtime)}에 {label} 폴더에 "
-                                + ("새로 생긴" if new else "있던 것을 이번에 고친") + " 파일이에요",
+                     "new": new, "later": later, "pii": pii, "readable": text is not None,
+                     "context": f"{when(_created(st) if new or later else st.st_mtime)}에 {label} 폴더에 "
+                                + what + " 파일이에요",
                      "excerpt": re.sub(r"\s+", " ", masked)[:300]}))
     return items, False
 
@@ -968,7 +1063,7 @@ def clean(items):
             elif it.action == "kakao_login":
                 for f in _kakao_login_files(Path(it.data["root"])):
                     # 내 로그인으로 판단되면 이번 세션에 바뀐 파일만 지운다
-                    if not it.data.get("mine") or f.stat().st_mtime >= it.data.get("start", 0):
+                    if not it.data.get("mine") or within(f.stat().st_mtime, it.data.get("start", 0)):
                         _remove(f)
             elif it.action == "kakao_chats":
                 for d in it.data["paths"]:

@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from core import ASK, HIGH, Item, MID, _remove, some
+from core import ASK, HIGH, Item, MID, _remove, some, within
 
 
 # 탐색기의 '즐겨찾기 고정'이 들어 있는 파일. 지우면 고정이 풀려서 건드리지 않는다
@@ -34,7 +34,7 @@ def _newer(folder, start, pattern="*"):
     out = []
     for f in folder.glob(pattern):
         try:
-            if f.is_file() and not f.is_symlink() and f.stat().st_mtime >= start:
+            if f.is_file() and not f.is_symlink() and within(f.stat().st_mtime, start):
                 out.append(f)
         except OSError:
             pass

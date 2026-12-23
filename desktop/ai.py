@@ -48,7 +48,8 @@ def rule_judge(item):
     pii = "·".join(SHOWN.get(k, k) for k in list(d["pii"])[:3])
     has = f"{pii} 같은 정보가 들어 있어요. " if pii else ""
     if not d["new"]:
-        kind, advice, reason = "기타", "확인", has + "전부터 이 PC에 있던 파일이라 앞사람 것일 수 있어요. 내 파일이면 체크하세요"
+        kind, advice, reason = "기타", "확인", has + ("내가 쓴 시간 뒤에 또 고쳐져서 다른 사람 것일 수 있어요. 내 파일이면 체크하세요"
+                                         if d.get("later") else "전부터 이 PC에 있던 파일이라 앞사람 것일 수 있어요. 내 파일이면 체크하세요")
     elif any(w in name for w in ("과제", "레포트", "리포트", "보고서", "발표", "report")):
         kind, advice, reason = "과제", "확인", has + "이름으로 보아 직접 만든 과제 같아요. 지우면 되돌릴 수 없으니 USB나 메일로 옮긴 뒤 체크하세요"
     elif SENSITIVE & set(d["pii"]):

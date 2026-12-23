@@ -26,7 +26,7 @@ def window_shown(title):
 step("자동 검사", "-m", "unittest")
 step("화면 캡처", "ci_screens.py", "screens")
 step("exe 만들기", "-m", "PyInstaller", "--noconfirm", "--log-level", "WARN", "--onefile", "--windowed",
-     "--icon", "checkout.ico", "--name", "Checkout", "app.py")
+     "--icon", "checkout.ico", "--version-file", "version.txt", "--name", "Checkout", "app.py")
 app = subprocess.Popen([here / "dist/Checkout.exe"])
 shown = False
 for _ in range(60):

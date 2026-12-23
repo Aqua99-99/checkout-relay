@@ -5,9 +5,9 @@ import sys
 import threading
 import time
 import tkinter as tk
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
-from tkinter import messagebox, simpledialog
+from tkinter import messagebox, ttk
 
 import accounts
 import ai
@@ -64,9 +64,39 @@ class Chip(tk.Label):
                     highlightbackground=INK if on else LINE)
 
 
+STARTS = [("켬", "PC 켬"), ("로그인", "로그인"), ("깨움", "절전 해제")]
 GROUPS = [("", "전체"), ("로그인", "로그인·인증"), ("브라우저", "기록과 흔적"), ("파일", "파일")]
 STATES = [("", "모든 상태"), (core.HIGH, "위험"), (core.MID, "보통"), (core.ASK, "확인 필요"), (core.KEEP, "유지"),
           ("checked", "체크한 것")]
+
+
+def make_span(day, begin, end, now):
+    """고른 날짜와 시:분을 내가 쓴 시간으로. end가 None이면 지금까지. 잘못 고르면 ValueError(안내 문장)."""
+    for h, m in (begin, end or begin):
+        if not (0 <= h <= 23 and 0 <= m <= 59):
+            raise ValueError("시는 0~23, 분은 0~59로 적어주세요")
+    a = datetime(day.year, day.month, day.day, *begin)
+    if a > now:
+        raise ValueError("시작이 지금보다 늦어요")
+    if end is None:
+        return core.Span(a.timestamp())
+    b = datetime(day.year, day.month, day.day, *end)
+    if b < a:                                   # 밤 11시부터 새벽 1시까지처럼 자정을 넘긴 경우
+        b += timedelta(days=1)
+    if b > now + timedelta(minutes=1):
+        raise ValueError("끝이 지금보다 늦어요. 아직 쓰는 중이면 '지금까지'를 고르세요")
+    return core.Span(a.timestamp(), b.timestamp() + 59.999)     # 고른 '분'이 끝날 때까지
+
+
+def same_span(a, b):
+    return abs(a - b) < 1 and abs(core.until_of(a) - core.until_of(b)) < 1
+
+
+def span_text(span):
+    if core.until_of(span) == core.FOREVER:
+        return f"{core.when(span)}부터 지금까지"
+    a, b = core.when(span), core.when(span.until)
+    return f"{a}부터 {b.split()[1] if a.split()[0] == b.split()[0] else b}까지"
 
 
 def visible(items, group="", state=""):
@@ -96,6 +126,7 @@ class App(tk.Tk):
         self.config_ai = ai.load_config(APP_DIR)
         self.use_ai = True                  # 검사 화면에서 알려주고, 그 자리에서 끌 수 있다
         self.env, self.start, self.start_found = None, None, True
+        self.points = {}                    # 켠 시각, 로그인, 절전에서 깬 시각
         self.open_ = []                     # 켜져 있어서 이번에 건너뛴 브라우저
         self.body = None
         self.bind_all("<MouseWheel>", self.wheel)
@@ -195,7 +226,8 @@ class App(tk.Tk):
 
         def job():
             if self.start is None:
-                self.start, self.start_found = core.session_start_info()
+                self.points = core.start_points()
+                self.start, self.start_found = core.session_start_info(self.points)
             left = core.close_apps(close)
             self.env = core.real_env()
             self.open_ = [x for x in core.running_apps(self.env) if x != "KakaoTalk.exe"]
@@ -217,19 +249,65 @@ class App(tk.Tk):
             self.search(self.open_)
 
     def change_start(self):
-        text = simpledialog.askstring("언제부터 쓰셨어요?", "이 시각 이후에 생긴 것만 찾아요. (12-23 09:00 처럼 적어주세요)",
-                                      initialvalue=datetime.fromtimestamp(self.start).strftime("%m-%d %H:%M"), parent=self)
-        if not text:
+        """몇 시부터 몇 시까지 썼는지 고르는 창."""
+        if self.busy:
             return
-        try:
-            now = datetime.now()
-            t = datetime.strptime(f"{now.year}-{text.strip()}", "%Y-%m-%d %H:%M")
-            if t > now:
-                t = t.replace(year=now.year - 1)
-        except ValueError:
-            messagebox.showwarning("시각을 확인해주세요", "12-23 09:00 처럼 적어주세요.")
+        win = tk.Toplevel(self, bg=CARD)
+        win.title("내가 쓴 시간")
+        win.resizable(False, False)
+        win.transient(self)
+        self.label(win, "몇 시부터 몇 시까지 쓰셨어요?", 14, INK, True).pack(anchor="w", padx=self.px(24), pady=(self.px(20), 0))
+        self.label(win, "이 시간에 생긴 것만 찾아서 지워요", 10, SUB).pack(anchor="w", padx=self.px(24))
+        begin, now = datetime.fromtimestamp(self.start), datetime.now()
+        to_now = core.until_of(self.start) == core.FOREVER
+        end = now if to_now else datetime.fromtimestamp(self.start.until)
+        days = [(now - timedelta(days=n)).date() for n in range(8)]
+        names = [("오늘", "어제")[n] if n < 2 else d.strftime("%m-%d") for n, d in enumerate(days)]
+        row = tk.Frame(win, bg=CARD)
+        row.pack(padx=self.px(24), pady=self.px(16))
+        day = ttk.Combobox(row, values=names, width=6, state="readonly", font=(FONT, 12))
+        day.current(days.index(begin.date()) if begin.date() in days else 0)
+        day.pack(side="left", padx=(0, self.px(10)))
+        boxes = []
+        for text, value, top in (("", begin.hour, 23), (":", begin.minute, 59), ("부터   ", end.hour, 23), (":", end.minute, 59)):
+            self.label(row, text, 12).pack(side="left", padx=self.px(3))
+            box = tk.Spinbox(row, from_=0, to=top, width=3, format="%02.0f", wrap=True, font=(FONT, 14), justify="center")
+            box.delete(0, "end")
+            box.insert(0, f"{value:02d}")
+            box.pack(side="left")
+            boxes.append(box)
+        self.label(row, "까지", 12).pack(side="left", padx=self.px(3))
+        still = tk.BooleanVar(win, to_now)
+
+        def lock():
+            for box in boxes[2:]:
+                box.config(state="disabled" if still.get() else "normal")
+        tk.Checkbutton(win, text="지금까지 (아직 쓰는 중)", variable=still, command=lock, bg=CARD, activebackground=CARD,
+                       font=(FONT, 11)).pack(anchor="w", padx=self.px(20))
+        lock()
+        error = self.label(win, "", 10, LEVELS[core.HIGH][0])
+        error.pack(anchor="w", padx=self.px(24))
+
+        def done():
+            try:
+                a, b, c, d = (int(x.get()) for x in boxes)
+                span = make_span(days[day.current()], (a, b), None if still.get() else (c, d), datetime.now())
+            except ValueError as e:
+                error.config(text=str(e) if "요" in str(e) else "시각을 숫자로 적어주세요")
+                return
+            win.destroy()
+            self.set_start(span)
+        foot = tk.Frame(win, bg=CARD)
+        foot.pack(fill="x", padx=self.px(24), pady=self.px(18))
+        Button(foot, "이 시간으로 검사", done, 12, padx=self.px(20)).pack(side="right")
+        Button(foot, "취소", win.destroy, 11, main=False).pack(side="right", padx=self.px(8))
+        win.grab_set()
+        return win, boxes, still, done
+
+    def set_start(self, t):
+        if self.busy or same_span(t, self.start):
             return
-        self.start, self.start_found = t.timestamp(), True
+        self.start, self.start_found = t, True
         self.search([])
 
     def waiting(self, title, sub):
@@ -265,14 +343,26 @@ class App(tk.Tk):
         self.label(head, f"{status}. 체크한 것만 지워요.", 10, SUB).pack(anchor="w")
         line = tk.Frame(head, bg=BG)
         line.pack(anchor="w", pady=(self.px(4), 0))
-        self.label(line, f"{core.when(self.start)} 이후에 생긴 것만 찾았어요", 10, INK, True).pack(side="left")
-        Button(line, "시각 바꾸기", self.change_start, 9, main=False, padx=self.px(10), pady=self.px(2)).pack(
-            side="left", padx=self.px(8))
+        self.label(line, span_text(self.start) + "에 생긴 것만 찾았어요", 10, INK, True).pack(
+            side="left", padx=(0, self.px(10)))
+        for name, text in STARTS:
+            if name in self.points:
+                t = self.points[name]
+                chip = Chip(line, "", lambda t=t: self.set_start(t), self.px(9), self.px(2))
+                chip.show(f"{text} {core.when(t).removeprefix('오늘 ')}", same_span(t, self.start))
+                chip.pack(side="left", padx=(0, self.px(5)))
+        Button(line, "시간 정하기", self.change_start, 9, main=False, padx=self.px(9), pady=self.px(1)).pack(side="left")
+        if core.until_of(self.start) < core.FOREVER:
+            self.label(head, "클립보드나 실행 기록처럼 시각이 안 남는 것은 시간과 상관없이 보여요. 체크를 확인해주세요", 10,
+                       SUB).pack(anchor="w", pady=(self.px(3), 0))
+        if "깨움" in self.points and self.start < self.points["깨움"] - 1:
+            self.label(head, "켜져 있던 PC를 깨워서 쓰기 시작했다면 '절전 해제'를 고르세요. 앞사람 흔적이 섞이지 않아요", 10,
+                       SUB).pack(anchor="w", pady=(self.px(3), 0))
         if not self.start_found:
-            self.label(head, "시작 시각을 자동으로 찾지 못해 1시간 전으로 넣었어요. 직접 바꿔주세요", 10,
+            self.label(head, "시작 시각을 자동으로 찾지 못해 1시간 전으로 넣었어요. '시간 정하기'로 바꿔주세요", 10,
                        LEVELS[core.HIGH][0]).pack(anchor="w")
         elif time.time() - self.start > 24 * 3600:
-            self.label(head, "시작 시각이 하루보다 전이라 앞사람 흔적이 섞였을 수 있어요. 앉은 시각으로 바꿔주세요", 10,
+            self.label(head, "시작 시각이 하루보다 전이라 앞사람 흔적이 섞였을 수 있어요. '시간 정하기'로 바꿔주세요", 10,
                        LEVELS[core.HIGH][0]).pack(anchor="w")
         if self.open_:
             warn = tk.Frame(head, bg=PALE)

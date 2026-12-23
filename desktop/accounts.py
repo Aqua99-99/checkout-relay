@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 import core
-from core import ASK, HIGH, MID, Item, when
+from core import ASK, HIGH, MID, Item, when, within
 
 ELECTRON = ("Local Storage", "Session Storage", "IndexedDB", "Network", "Cookies", "Cookies-journal", "Partitions")
 
@@ -112,9 +112,10 @@ def _judge(paths, start):
     """돌려주는 값: '내것' / '애매' / None(이번에 건드리지 않음), 문장에 넣을 시각"""
     try:
         made = min(_made(p) for p in paths)
-        if made >= start:
+        later = any(p.stat().st_mtime > getattr(start, "until", core.FOREVER) for p in paths)
+        if within(made, start) and not later:
             return "내것", made
-        if any(_made(p) >= start or core._touched(p, start) for p in paths):
+        if any(within(_made(p), start) or core._touched(p, start) for p in paths):
             return "애매", made
     except OSError:
         pass
@@ -127,7 +128,7 @@ def _path_item(key, group, title, paths, start, why, level=HIGH, precheck=True, 
         return []
     mine = state == "내것"
     head = f"{when(made)}에 이 PC에 새로 생겼어요. " if mine else \
-        "내가 앉기 전부터 있던 것이 이번에 바뀌었어요. 앞사람 것일 수 있어 체크하지 않았어요. "
+        "내가 쓴 시간 앞뒤로도 쓰인 흔적이 있어요. 다른 사람 것일 수 있어 체크하지 않았어요. "
     if mine and not precheck:
         head += "되돌릴 수 없으니 원본이나 백업이 있는지 확인하고 체크하세요. "
     return [Item(key, group, title, level if mine else ASK, head + why, mine and precheck, "acct_paths",
@@ -236,7 +237,7 @@ def _ssh(places, start):
     if not root.is_dir() or not _safe(root):
         return []
     keys = [p for p in root.iterdir() if p.is_file() and _safe(p)
-            and p.name not in NOT_KEYS and p.suffix != ".pub" and _made(p) >= start]
+            and p.name not in NOT_KEYS and p.suffix != ".pub" and within(_made(p), start)]
     if not keys:
         return []
     paths = keys + [p.with_name(p.name + ".pub") for p in keys if p.with_name(p.name + ".pub").is_file()]
@@ -271,7 +272,7 @@ def _recycle(places, start):
     for folder in places["recycle"]:
         for info in folder.glob("$I*"):
             try:
-                if _deleted_at(info) >= start:
+                if within(_deleted_at(info), start):
                     pairs.append(str(info))
             except OSError:
                 pass
@@ -331,7 +332,7 @@ def _credentials(places, start):
     items = []
     for target, kind, t in list_credentials():
         name = credential_name(target)
-        if name and t >= start:
+        if name and within(t, start):
             items.append(Item(
                 f"cred:{kind}:{target}", "로그인", f"윈도우에 저장된 {name} 로그인", HIGH,
                 f"{when(t)}에 윈도우 자격 증명에 저장됐어요. 프로그램이 묻지 않고 내 {name} 계정으로 연결해요",
