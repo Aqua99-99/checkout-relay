@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -44,6 +45,17 @@ def some(names, unit="곳"):
     if not names:
         return ""
     return ", ".join(names[:2]) + (f" 등 {len(names)}{unit}" if len(names) > 2 else "")
+
+
+def mask_mail(address):
+    """누구 계정인지 알아볼 만큼만 보여준다. hong1234@gmail.com → ho***@gmail.com"""
+    name, at, domain = str(address or "").partition("@")
+    return f"{name[:2]}***@{domain}" if at and name else ""
+
+
+def often(names):
+    """많이 나온 것부터, 겹치지 않게."""
+    return [n for n, _ in Counter(n for n in names if n).most_common()]
 
 
 def _span(first, last):
@@ -241,8 +253,9 @@ def start_points():
 def session_start_info(points=None):
     """돌려주는 값: (시각, 실제로 찾았는지). 못 찾았으면 화면에서 알려야 한다."""
     points = start_points() if points is None else points
-    if "로그인" in points:
-        return points["로그인"], True
+    for name in ("켬", "로그인"):           # 기본은 PC를 켠 시각. 못 찾으면 로그인 시각
+        if name in points:
+            return points[name], True
     return time.time() - 3600, False
 
 
@@ -400,7 +413,7 @@ def _cookie_items(rows, since, until, key, where, base, prefix, unix=None):
             f"지우지 않으면 다음 사람이 비밀번호 없이 내 {site} 계정을 쓸 수 있어요" if mine
             else f"{when(unix(last))}에 생긴 로그인이라 내가 {'일어난 뒤에 생긴' if last > until else '앉기 전부터 있던'} 거예요. "
                  f"{'다른 사람' if last > until else '앞사람'} 것일 수 있어 체크하지 않았어요. 내 것이면 체크하세요",
-            mine, prefix + "cookies", {**base, "domain": domain, "mine": mine}))
+            mine, prefix + "cookies", {**base, "domain": domain, "mine": mine, "where": where, "site": site}))
     # 학교 사이트는 쿠키 이름을 몰라도 따로 보여준다. 포털과 LMS는 성적·개인정보로 이어진다
     school = sorted({".".join(r[0].lstrip(".").split(".")[-3:]) for r in rows
                      if since <= r[2] <= until and _same_site(r[0], "ac.kr")})
@@ -411,7 +424,7 @@ def _cookie_items(rows, since, until, key, where, base, prefix, unix=None):
             f"cookie:{key}:{domain}", "로그인", f"학교 사이트 {domain} ({where})", HIGH,
             f"{when(unix(last))}에 {where}에서 학교 사이트를 쓴 정보가 남아 있어요. "
             "로그아웃하지 않았다면 다음 사람이 내 포털, 성적, 과제 제출함에 들어갈 수 있어요",
-            True, prefix + "cookies", {**base, "domain": domain, "mine": True}))
+            True, prefix + "cookies", {**base, "domain": domain, "mine": True, "where": where, "site": domain}))
     others = [r for r in rows if since <= r[2] <= until and not any(_same_site(r[0], d) for d in known)]
     if others:
         sites = {r[0].lstrip(".") for r in others}
@@ -419,7 +432,7 @@ def _cookie_items(rows, since, until, key, where, base, prefix, unix=None):
             f"cookie:{key}:*", "브라우저", f"그 밖의 사이트 쿠키 {len(sites)}곳 ({where})", MID,
             f"이번에 {some(sites)}에 들어가면서 생긴 쿠키예요. "
             "쇼핑몰이나 커뮤니티처럼 여기에 로그인이 남는 사이트가 있어 함께 지우는 걸 추천해요",
-            True, prefix + "cookies_rest", {**base, "keep": known}))
+            True, prefix + "cookies_rest", {**base, "keep": known, "names": sorted(sites)}))
     return items
 
 
@@ -437,11 +450,13 @@ def scan_browser(name, root, start):
         items += _cookie_items(rows, since, until, key, where, base, "")
 
         # 2) 브라우저 자체에 로그인한 계정
-        if _browser_accounts(prof):
+        linked = _browser_accounts(prof)
+        if linked:
             items.append(Item(
                 f"account:{key}", "로그인", f"브라우저 계정 연결 ({where})", ASK,
                 "북마크와 비밀번호가 동기화될 수 있어요. 내 계정이면 체크하세요",
-                False, "account", base))
+                False, "account", {**base, "where": where, "names": often(
+                    mask_mail(a.get("email")) for a in linked if isinstance(a, dict))}))
 
         # 3) 저장된 비밀번호 (값은 읽지 않고 개수만 센다)
         dates = [r[0] for db in LOGIN_DBS for r in
@@ -451,25 +466,26 @@ def scan_browser(name, root, start):
         never = sum(len(_query(prof / db, "SELECT 1 FROM logins WHERE blacklisted_by_user=1"
                                           " AND date_created BETWEEN ? AND ?", (since, until))) for db in LOGIN_DBS)
         # 어느 사이트인지만 읽는다. 아이디와 비밀번호 값은 읽지 않는다
-        sites = some(_host(r[0]) for db in LOGIN_DBS for r in _query(
-            prof / db, "SELECT origin_url FROM logins WHERE date_created BETWEEN ? AND ?", (since, until)))
+        hosts = sorted({_host(r[0]) for db in LOGIN_DBS for r in _query(
+            prof / db, "SELECT origin_url FROM logins WHERE date_created BETWEEN ? AND ?", (since, until))} - {"", None})
+        sites, saved = some(hosts), {**base, "where": where, "names": hosts}
         if mine:
             items.append(Item(
                 f"pw:{key}", "로그인", f"저장된 비밀번호 {mine}개 ({where})", HIGH,
                 f"이번에 로그인하면서 {sites} 비밀번호를 {where}에 저장했어요. "
                 "지우지 않으면 다음 사람이 로그인 칸을 누르기만 해도 자동으로 채워져요",
-                True, "passwords", base))
+                True, "passwords", saved))
         elif never:
             items.append(Item(
                 f"pw:{key}", "로그인", f"비밀번호 '저장 안 함' 기록 {never}곳 ({where})", MID,
                 f"{sites}에서 비밀번호 저장을 거절한 기록이에요. "
                 "비밀번호는 없지만 내가 어느 사이트에 로그인했는지 설정 화면에 보여요",
-                True, "passwords", base))
+                True, "passwords", saved))
         if before:
             items.append(Item(
                 f"pw-old:{key}", "로그인", f"이전에 저장된 비밀번호 {before}개 ({where})", ASK,
                 "내가 앉기 전에 저장된 비밀번호라 앞사람 것으로 보고 체크하지 않았어요. "
-                "예전에 내가 저장한 것이면 체크하세요", False, "passwords_old", base))
+                "예전에 내가 저장한 것이면 체크하세요", False, "passwords_old", {**base, "where": where}))
 
         # 4) 자동완성, 방문 기록
         n = len(_query(prof / "Web Data",
@@ -496,7 +512,9 @@ def scan_browser(name, root, start):
                 f"history:{key}", "브라우저", f"방문 {visits}건, 다운로드 기록 {downs}건 ({where})", MID,
                 f"{span}{where}에서 연 페이지와 내려받은 파일의 기록이에요. "
                 "다음 사람이 기록 화면이나 주소창 추천에서 내가 어디에 들어가고 무엇을 검색했는지 볼 수 있어요",
-                True, "history", base))
+                True, "history", {**base, "names": often(_host(r[0]) for r in _query(
+                    prof / "History", "SELECT urls.url FROM visits JOIN urls ON urls.id=visits.url"
+                                      " WHERE visit_time BETWEEN ? AND ?", (since, until)))}))
         stores = [s for s in SITE_STORES if _touched(prof / s, start)]
         if _query(prof / LOCAL_DB, "SELECT 1 FROM maps WHERE last_modified BETWEEN ? AND ?", (since, until)):
             stores.append(LOCAL_DB)
@@ -695,17 +713,19 @@ def scan_firefox(name, root, start):
         mine = sum(since <= d <= until for d in dates)
         before = sum(d < since for d in dates)
         if mine:
-            sites = some(_host(x.get("hostname")) for x in logins if since <= x.get("timeCreated", 0) * 1000 <= until)
+            hosts = sorted({_host(x.get("hostname")) for x in logins
+                            if since <= x.get("timeCreated", 0) * 1000 <= until} - {"", None})
+            sites = some(hosts)
             items.append(Item(
                 f"pw:{key}", "로그인", f"저장된 비밀번호 {mine}개 ({where})", HIGH,
                 f"이번에 로그인하면서 {sites} 비밀번호를 {where}에 저장했어요. "
                 "지우지 않으면 다음 사람이 로그인 칸을 누르기만 해도 자동으로 채워져요",
-                True, "ff_passwords", base))
+                True, "ff_passwords", {**base, "where": where, "names": hosts}))
         if before:
             items.append(Item(
                 f"pw-old:{key}", "로그인", f"이전에 저장된 비밀번호 {before}개 ({where})", ASK,
                 "내가 앉기 전에 저장된 비밀번호라 앞사람 것으로 보고 체크하지 않았어요. "
-                "예전에 내가 저장한 것이면 체크하세요", False, "ff_passwords_old", base))
+                "예전에 내가 저장한 것이면 체크하세요", False, "ff_passwords_old", {**base, "where": where}))
         n = len(_query(prof / "formhistory.sqlite",
                        "SELECT 1 FROM moz_formhistory WHERE firstUsed BETWEEN ? AND ?", (since, until)))
         if n:
@@ -722,7 +742,9 @@ def scan_firefox(name, root, start):
                 f"history:{key}", "브라우저", f"방문 {n}건 ({where})", MID,
                 f"{_span(min(times) / 1e6, max(times) / 1e6)}{where}에서 연 페이지의 기록이에요. "
                 "다음 사람이 기록 화면이나 주소창 추천에서 내가 어디에 들어가고 무엇을 검색했는지 볼 수 있어요",
-                True, "ff_history", base))
+                True, "ff_history", {**base, "names": often(_host(r[0]) for r in _query(
+                    prof / "places.sqlite", "SELECT moz_places.url FROM moz_historyvisits JOIN moz_places"
+                    " ON moz_places.id=place_id WHERE visit_date BETWEEN ? AND ?", (since, until)))}))
         store = prof / "storage" / "default"
         if store.is_dir() and any(f.is_file() and within(f.stat().st_mtime, start) and "http" in str(f)
                                   for f in store.rglob("*")):

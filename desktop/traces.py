@@ -49,7 +49,7 @@ def scan(paths, start):
             "trace:recent", "브라우저", f"최근 연 문서 기록 {len(recent)}개", MID,
             f"이번에 연 파일의 이름이 남은 기록이에요 ({some([f.stem for f in recent], '개')}). 파일을 지워도 이름은 여기에 남아서, "
             "다음 사람이 탐색기의 '최근 항목'에서 내가 무엇을 열었는지 볼 수 있어요",
-            True, "trace_files", {"paths": [str(f) for f in recent]}))
+            True, "trace_files", {"paths": [str(f) for f in recent], "names": sorted({f.stem for f in recent})}))
     jumps = [f for sub in ("AutomaticDestinations", "CustomDestinations") for f in _newer(paths["recent"] / sub, start)
              if not f.name.startswith(PINNED)]
     if jumps:

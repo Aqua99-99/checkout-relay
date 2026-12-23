@@ -1079,21 +1079,36 @@ class CheckoutTest(unittest.TestCase):
                     app.time.sleep(0.05)
                     gui.update()
                 self.assertEqual(list(gui.states.values()), ["지움", "못 지움", "지우는 중"])
-                win, boxes, still, done = gui.change_start()       # 시간 고르는 창
+                win, turn_to, tell, done = gui.change_start()     # 휠을 돌려 시간을 고르는 창
                 gui.update()
-                still.set(False)
-                for box, v in zip(boxes, ("0", "0", "0", "99")):
-                    box.config(state="normal")
-                    box.delete(0, "end")
-                    box.insert(0, v)
-                done()
-                self.assertTrue(win.winfo_exists())               # 잘못 적으면 닫히지 않고 알려준다
-                boxes[3].delete(0, "end")
-                boxes[3].insert(0, "0")
-                gui.day_box.current(1)
+                gui.wheels.move(0, -1)                            # 어제
+                self.assertEqual(gui.pick["day"], 6)
+                turn_to("to")
+                self.assertFalse(gui.pick["still"])
+                gui.pick.update({"from": [9, 0], "to": [9, 0]})
+                turn_to("to")
+                gui.wheels.move(0, 1)                             # 오전 → 오후
+                gui.wheels.move(1, -1)                            # 9시 → 8시
+                gui.wheels.move(2, -1)                            # 00분에서 위로 돌리면 59분
+                self.assertEqual(gui.pick["to"], [20, 59])
+                for _ in range(40):
+                    app.time.sleep(0.01)
+                    gui.update()
+                self.assertEqual(gui.wheels.pos, [float(v) for v in gui.wheels.goal])     # 가까운 칸에 맞아 멈춘다
+                x, y = gui.wheels.edges[1][0] + 5, gui.wheels.high // 2
+                gui.wheels.c.event_generate("<Button-1>", x=x, y=y)
+                gui.wheels.c.event_generate("<B1-Motion>", x=x, y=y + gui.wheels.row)
+                gui.wheels.c.event_generate("<ButtonRelease-1>", x=x, y=y + gui.wheels.row)
+                self.assertEqual(gui.pick["to"], [19, 59])        # 아래로 끌면 앞 시각
+                late = app.datetime.now() + app.timedelta(minutes=30)
+                gui.pick.update({"day": 7, "from": [late.hour, late.minute], "still": True})
+                if late.date() == app.datetime.now().date():
+                    done()
+                    self.assertTrue(win.winfo_exists())           # 아직 오지 않은 시각이면 닫히지 않고 알려준다
+                gui.pick.update({"day": 6, "from": [9, 0], "to": [10, 30], "still": False})
                 done()
                 self.assertFalse(win.winfo_exists())
-                self.assertAlmostEqual(gui.start.until - gui.start, 59.999, 2)
+                self.assertAlmostEqual(gui.start.until - gui.start, 90 * 60 + 59.999, 2)
                 gui.finish(([(items[0], None)], ([(items[1].title, "사용 중")], 2), ["시험용 안내"]))
                 gui.update()
                 gui.finish(([(items[0], None)], ([], 0), []))
@@ -1116,7 +1131,8 @@ class CheckoutTest(unittest.TestCase):
                 return core.start_points()
         got = points(now - 9000, now - 8000, now - 600)
         self.assertEqual(got, {"켬": now - 9000, "로그인": now - 8000, "깨움": now - 600})
-        self.assertEqual(core.session_start_info(got), (now - 8000, True))      # 기본은 로그인 시각
+        self.assertEqual(core.session_start_info(got), (now - 9000, True))      # 기본은 PC를 켠 시각
+        self.assertEqual(core.session_start_info({"로그인": now - 5}), (now - 5, True))
         self.assertNotIn("깨움", points(now - 9000, now - 600, now - 8000))       # 로그인 전에 깬 것은 뺀다
         self.assertEqual(points(0, 0, 0, now - 50), {"로그인": now - 50})         # 못 찾으면 탐색기 시각으로
         self.assertEqual(points(now + 999, 0, 0), {})                            # 미래 시각은 버린다
@@ -1389,6 +1405,45 @@ class CheckoutTest(unittest.TestCase):
             self.assertIsNone(update.read_info(raw))
         self.assertTrue(update.SITE.startswith("https://"))
         self.assertEqual(update.BUILD, 0)                         # 저장소의 번호는 0. 깃허브가 만들 때만 바뀐다
+
+
+    def test_details_show_my_names_but_not_others(self):
+        app = self.load_app()
+        items = list(self.scan().values())
+        by = {i.title: i for i in items}
+        saved = next(i for i in items if i.title.startswith("저장된 비밀번호") and "크롬" in i.title)
+        self.assertEqual(saved.data["names"], ["lms.example.ac.kr", "shop.example.com"])
+        old = next(i for i in items if i.title.startswith("이전에 저장된 비밀번호"))
+        self.assertNotIn("names", old.data)                       # 앞사람이 어디에 가입했는지는 보여주지 않는다
+        self.assertNotIn("old.example.com", old.title + old.reason)
+        visits = next(i for i in items if i.id.startswith("history:크롬"))
+        self.assertEqual(visits.data["names"], ["example.com"])
+        self.assertEqual(core.mask_mail("hong1234@example.com"), "ho***@example.com")
+        self.assertEqual(core.mask_mail(None), "")
+        got = app.grouped([i for i in items if i.group == "로그인"])
+        self.assertEqual(sum(len(rows) for _, rows in got), sum(i.group == "로그인" for i in items))
+        chrome = next(t for t, _ in got if t.startswith("크롬 로그인"))
+        self.assertIn("네이버", chrome)
+        self.assertEqual(got[-1][0], "프로그램 로그인과 인증서")
+        self.assertEqual(by["네이버 로그인 (크롬)"].data["site"], "네이버")
+
+    def test_long_name_list_folds(self):
+        app = self.load_app()
+        names = [f"s{n}.com" for n in range(20)]
+        self.assertEqual(app.fold(names[:2], False, 100, len), ("s0.com, s1.com", False))
+        text, folds = app.fold(names, False, 40, len)
+        self.assertTrue(folds and len(text) <= 40 and text.startswith("s0.com, s1.com") and "외 1" in text, text)
+        self.assertIn("s19.com", app.fold(names, True, 40, len)[0])
+        text, _ = app.fold(["아주긴이름" * 20], False, 30, len)
+        self.assertLessEqual(len(text), 30)
+
+    def test_twelve_hour_clock(self):
+        app = self.load_app()
+        self.assertEqual([app.clock_text(h, 5) for h in (0, 9, 12, 14, 23)],
+                         ["오전 12:05", "오전 9:05", "오후 12:05", "오후 2:05", "오후 11:05"])
+        for h in range(24):
+            half, hour = app.to_12(h)
+            self.assertEqual(half * 12 + hour, h)
 
 
 if __name__ == "__main__":

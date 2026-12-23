@@ -92,6 +92,46 @@ def shorten(text, width, measure):
     return text[:low].rstrip() + "…"
 
 
+HALF = ["오전", "오후"]
+
+
+def to_12(h):
+    """14시 → (1, 2) = 오후 2시. 두 번째 값은 12를 0으로 센다."""
+    return h // 12, h % 12
+
+
+def clock_text(h, m):
+    half, hour = to_12(h)
+    return f"{HALF[half]} {hour or 12}:{m:02d}"
+
+
+def fold(names, opened, width, measure):
+    """묶인 이름들을 한 줄로. 돌려주는 값: (글, 접거나 펼 수 있는지)"""
+    whole = ", ".join(names)
+    if measure(whole) <= width:
+        return whole, False
+    if opened:
+        rest = len(names) - 60
+        return ", ".join(names[:60]) + (f" 외 {rest}개" if rest > 0 else "") + "  접기 ▴", True
+    n = 1
+    while n < len(names) and measure(", ".join(names[:n + 1]) + f" 외 {len(names) - n - 1}개 ▾") <= width:
+        n += 1
+    tail = f" 외 {len(names) - n}개 ▾" if n < len(names) else " ▾"
+    return shorten(", ".join(names[:n]), width - measure(tail), measure) + tail, True
+
+
+def grouped(items):
+    """로그인은 어디에 있는지로 다시 묶는다. [(제목, 항목들)], 제목 = '크롬 로그인 (네이버, 구글, 카카오)'"""
+    places = {}
+    for i in items:
+        places.setdefault(i.data.get("where", ""), []).append(i)
+    out = []
+    for where, rows in sorted(places.items(), key=lambda p: p[0] == ""):
+        sites = [i.data["site"] for i in rows if i.data.get("site")]
+        out.append(((f"{where} 로그인" + (f" ({', '.join(sites)})" if sites else "")) if where else "프로그램 로그인과 인증서", rows))
+    return out
+
+
 def paint(w, h, shapes):
     """(색, 모양까지의 거리 함수)를 차례로 칠한 그림을 줄마다 돌려준다. 가장자리를 섞어 계단처럼 보이지 않게 한다.
     거리가 음수면 안쪽이다. 아무것도 안 칠해진 점은 None(투명)."""
@@ -135,7 +175,8 @@ def stroke(points, half):
 
 class Sheet:
     """둥근 흰 카드에 줄을 담은 목록. 줄이 많아도 빠르게 그림판 하나에 그린다.
-    sections = [(제목, [줄])], 줄 = {key, icon, title, sub, right, tone, fg}"""
+    sections = [(제목, [줄])], 줄 = {key, icon, title, sub, right, tone, fg, names}
+    names는 묶인 항목에 든 이름들. 한 줄로 줄여 보여주고, 누르면 모두 펼친다."""
 
     def __init__(self, app, parent, click=None):
         self.app, self.click, self.px = app, click, app.px
@@ -147,12 +188,15 @@ class Sheet:
         self.c.pack(side="left", fill="both", expand=True)
         self.thumb = self.bar.create_line(0, 0, 0, 0, fill="#C2C2C8", width=self.px(5), capstyle="round")
         self.sections, self.rows, self.width, self.spot = [], {}, 0, None
+        self.opened = set()
         self.c.config(yscrollcommand=self.scrolled)
         self.c.bind("<Configure>", self.resized)
         self.bar.bind("<Button-1>", self.drag)
         self.bar.bind("<B1-Motion>", self.drag)
         if click:
-            self.c.bind("<Button-1>", lambda e: (self.c.focus_set(), self.press(self.find(e.y))))
+            self.c.bind("<Button-1>", self.pressed)
+            for key in ("<Left>", "<Right>"):
+                self.c.bind(key, lambda e: self.unfold(self.spot))
             self.c.bind("<space>", lambda e: self.press(self.spot))
             self.c.bind("<Down>", lambda e: self.step(1))
             self.c.bind("<Up>", lambda e: self.step(-1))
@@ -183,7 +227,7 @@ class Sheet:
         for n, (name, rows) in enumerate(self.sections):
             y += px(18) if n else 0
             if name:
-                c.create_text(px(16), y, text=name, anchor="nw", font=app.f(13), fill=SUB)
+                c.create_text(px(16), y, text=shorten(name, w - px(32), app.f(13).measure), anchor="nw", font=app.f(13), fill=SUB)
                 y += px(26)
             top = y
             for i, row in enumerate(rows):
@@ -193,8 +237,16 @@ class Sheet:
                 title = c.create_text(left, y + px(10), text=shorten(row["title"], room, app.f(16).measure), anchor="nw",
                                       font=app.f(16), fill=row.get("fg", INK))
                 high = px(54)
+                more = None
                 if row.get("sub"):          # 이유는 줄이지 않고 줄을 바꿔 모두 보여준다
-                    sub = c.create_text(left, y + px(34), text=row["sub"], anchor="nw", width=room, font=app.f(13), fill=SUB)
+                    at = y + px(34)
+                    if row.get("names"):
+                        text, folds = fold(row["names"], row["key"] in self.opened, room, app.f(13).measure)
+                        names = c.create_text(left, at, text=text, anchor="nw", width=room, font=app.f(13), fill=BLUE if folds else INK)
+                        low = c.bbox(names)[3]
+                        more = (at - px(2), low) if folds else None
+                        at = low + px(2)
+                    sub = c.create_text(left, at, text=row["sub"], anchor="nw", width=room, font=app.f(13), fill=SUB)
                     high = max(px(62), c.bbox(sub)[3] - y + px(11))
                 else:
                     c.coords(title, left, y + high / 2)
@@ -203,7 +255,7 @@ class Sheet:
                 icon = c.create_image(px(16), y + high / 2, image=row["icon"], anchor="w")
                 if i:
                     c.create_line(left, y, w, y, fill=LINE)
-                self.rows[row["key"]] = {"top": y, "bottom": y + high, "icon": icon, "right": tag, "title": title}
+                self.rows[row["key"]] = {"top": y, "bottom": y + high, "icon": icon, "right": tag, "title": title, "more": more}
                 y += high
             c.tag_lower(c.create_rectangle(0, top, w, y, fill=CARD, width=0))
             nw, ne, sw, se = app.corners(CARD, BG)
@@ -224,6 +276,24 @@ class Sheet:
     def find(self, y):
         y = self.c.canvasy(y)
         return next((k for k, r in self.rows.items() if r["top"] <= y < r["bottom"]), None)
+
+    def pressed(self, event):
+        self.c.focus_set()
+        key, y = self.find(event.y), self.c.canvasy(event.y)
+        more = self.rows[key]["more"] if key in self.rows else None
+        if more and more[0] <= y <= more[1] and event.x >= self.px(48):
+            self.unfold(key)                # 이름 줄을 누르면 체크는 그대로 두고 펼치기만 한다
+        else:
+            self.press(key)
+
+    def unfold(self, key):
+        if key in self.rows and self.rows[key]["more"]:
+            self.opened ^= {key}
+            top = self.c.canvasy(0)
+            self.draw()
+            self.c.yview_moveto(0)
+            self.c.yview_scroll(int(top), "units")
+        return "break"
 
     def press(self, key):
         if self.click and key in self.rows:
@@ -267,6 +337,121 @@ class Sheet:
     def wheel(self, delta):
         if self.c.yview() != (0.0, 1.0):
             self.c.yview_scroll(int(-delta / 120 * self.px(70)), "units")
+
+
+class Wheels:
+    """돌려서 고르는 시각. 끌기, 마우스 휠, 누르기, 화살표로 움직이고 가까운 칸에 저절로 맞는다.
+    columns = [(보여줄 글 목록, 처음 위치, 너비, 끝에서 처음으로 이어지는지)]. 바뀌면 changed(위치들)를 부른다."""
+
+    def __init__(self, app, parent, columns, changed):
+        self.app, self.columns, self.changed = app, columns, changed
+        self.row, self.high = app.px(36), app.px(36) * 5
+        self.pos = [float(c[1]) for c in columns]
+        self.goal = list(self.pos)
+        self.told = [c[1] for c in columns]
+        self.held, self.moving, self.focus = None, False, len(columns) - 1
+        self.edges, x = [], app.px(14)
+        for _, _, width, _ in columns:
+            self.edges.append((x, x + app.px(width)))
+            x += app.px(width)
+        self.width = x + app.px(14)
+        self.c = tk.Canvas(parent, width=self.width, height=self.high, bg=CARD, highlightthickness=0, takefocus=1, cursor="hand2")
+        self.c.bind("<Button-1>", self.grab)
+        self.c.bind("<B1-Motion>", self.pull)
+        self.c.bind("<ButtonRelease-1>", self.drop)
+        self.c.bind("<MouseWheel>", self.roll)
+        for key, by in (("<Up>", -1), ("<Down>", 1)):
+            self.c.bind(key, lambda e, by=by: self.move(self.focus, by))
+        for key, by in (("<Left>", -1), ("<Right>", 1)):
+            self.c.bind(key, lambda e, by=by: self.look(by))
+        self.draw()
+
+    def column(self, x):
+        return next((n for n, (a, b) in enumerate(self.edges) if a <= x < b), None)
+
+    def limit(self, n, value):
+        names, _, _, loops = self.columns[n]
+        return value if loops else max(0, min(len(names) - 1, value))
+
+    def grab(self, event):
+        self.c.focus_set()
+        n = self.column(event.x)
+        self.held = None if n is None else (n, event.y, self.pos[n], event.y)
+        if n is not None:
+            self.focus = n
+
+    def pull(self, event):
+        if self.held:
+            n, y, was, _ = self.held
+            self.pos[n] = self.goal[n] = self.limit(n, was - (event.y - y) / self.row)
+            self.draw()
+
+    def drop(self, event):
+        if self.held:
+            n, y, _, _ = self.held
+            self.held = None
+            if abs(event.y - y) < self.app.px(4):          # 끌지 않고 눌렀으면 그 칸으로 간다
+                self.move(n, round((event.y - self.high / 2) / self.row))
+            else:
+                self.goal[n] = round(self.pos[n])
+                self.settle()
+
+    def roll(self, event):
+        n = self.column(event.x)
+        if n is not None:
+            self.move(n, -1 if event.delta > 0 else 1)
+        return "break"
+
+    def look(self, by):
+        self.focus = max(0, min(len(self.columns) - 1, self.focus + by))
+        self.draw()
+        return "break"
+
+    def move(self, n, by):
+        self.goal[n] = self.limit(n, round(self.goal[n]) + by)
+        self.settle()
+        return "break"
+
+    def values(self):
+        """지금 고른 위치들."""
+        return [int(g) % len(c[0]) for g, c in zip(self.goal, self.columns)]
+
+    def settle(self):
+        if self.values() != self.told:
+            self.told = self.values()
+            self.changed(self.told)
+        if not self.moving:
+            self.moving = True
+            self.slide()
+
+    def slide(self):
+        if not self.c.winfo_exists():
+            return
+        busy = False
+        for n in range(len(self.pos)):
+            if self.held and self.held[0] == n:
+                continue
+            gap = self.goal[n] - self.pos[n]
+            self.pos[n] = self.goal[n] if abs(gap) < .02 else self.pos[n] + gap * .35
+            busy = busy or self.pos[n] != self.goal[n]
+        self.draw()
+        self.moving = busy
+        if busy:
+            self.c.after(16, self.slide)
+
+    def draw(self):
+        c, px, app, mid = self.c, self.app.px, self.app, self.high / 2
+        c.delete("all")
+        c.create_image(px(8), mid - self.row / 2, image=app.rounded(self.width - px(16), self.row, px(8), "#ECECF1", CARD), anchor="nw")
+        for n, ((names, _, _, loops), (a, b)) in enumerate(zip(self.columns, self.edges)):
+            near = round(self.pos[n])
+            for i in range(near - 3, near + 4):
+                if not loops and not 0 <= i < len(names):
+                    continue
+                far = abs(i - self.pos[n])
+                size, color = (20, INK) if far < .5 else (17, "#8A8A8F") if far < 1.5 else (15, "#BDBDC3")
+                c.create_text((a + b) / 2, mid + (i - self.pos[n]) * self.row, text=names[i % len(names)],
+                              font=app.f(size, far < .5 and n == self.focus), fill=color)
 
 
 class App(tk.Tk):
@@ -661,68 +846,111 @@ class App(tk.Tk):
         self.round_off(card)
 
     def change_start(self):
-        """몇 시부터 몇 시까지 썼는지 고르는 창."""
+        """몇 시부터 몇 시까지 썼는지 휠을 돌려 고르는 창. 시작과 끝 줄을 누르면 그 휠이 나온다."""
         if self.busy or not self.start:
             return
         win = tk.Toplevel(self, bg=BG, padx=self.px(24), pady=self.px(20))
         win.title("시간 정하기")
         win.resizable(False, False)
         win.transient(self)
-        self.label(win, "언제 쓰셨어요?", 20, INK, True).pack(anchor="w")
+        self.label(win, "언제 쓰셨어요?", 22, INK, True).pack(anchor="w")
         self.label(win, "이 시간에 생긴 것만 찾아서 지워요", 13, SUB).pack(anchor="w", pady=(self.px(2), self.px(14)))
         begin, now = datetime.fromtimestamp(self.start), datetime.now()
         to_now = core.until_of(self.start) == core.FOREVER
         end = now if to_now else datetime.fromtimestamp(core.until_of(self.start))
-        days = [(now - timedelta(days=n)).date() for n in range(8)]
-        names = [("오늘", "어제")[n] if n < 2 else d.strftime("%m-%d") for n, d in enumerate(days)]
+        days = [(now - timedelta(days=n)).date() for n in range(7, -1, -1)]         # 아래로 갈수록 오늘
+        names = [f"{d.month}월 {d.day}일 {'월화수목금토일'[d.weekday()]}" for d in days[:-2]] + ["어제", "오늘"]
+        pick = self.pick = {"day": days.index(begin.date()) if begin.date() in days else len(days) - 1,
+                            "from": [begin.hour, begin.minute], "to": [end.hour, end.minute], "still": to_now, "open": "from"}
+
         card = self.card(win)
         card.pack(fill="x")
-        row = tk.Frame(card, bg=CARD)
-        row.pack(padx=self.px(18), pady=self.px(18))
-        day = ttk.Combobox(row, values=names, width=6, state="readonly", font=self.f(15))
-        day.current(days.index(begin.date()) if begin.date() in days else 0)
-        day.pack(side="left", padx=(0, self.px(12)))
-        boxes = []
-        for text, value, top in (("", begin.hour, 23), (":", begin.minute, 59), ("부터", end.hour, 23), (":", end.minute, 59)):
-            self.label(row, text, 15).pack(side="left", padx=self.px(4 if text != "부터" else 10))
-            box = ttk.Spinbox(row, from_=0, to=top, width=3, format="%02.0f", wrap=True, font=self.f(15))
-            box.set(f"{value:02d}")
-            box.pack(side="left")
-            boxes.append(box)
-        self.label(row, "까지", 15).pack(side="left", padx=(self.px(10), 0))
-        self.rule(card)
-        still = tk.BooleanVar(win, to_now)
-
-        def lock():
-            for box in boxes[2:]:
-                box.config(state="disabled" if still.get() else "normal")
+        rows = {}
+        for key, text in (("from", "시작"), ("to", "끝")):
+            line = tk.Frame(card, bg=CARD, cursor="hand2")
+            line.pack(fill="x")
+            word = self.label(line, text, 16)
+            word.pack(side="left", padx=self.px(16), pady=self.px(12))
+            value = self.label(line, "", 16, BLUE)
+            value.pack(side="right", padx=self.px(16))
+            for widget in (line, word, value):
+                widget.bind("<Button-1>", lambda e, key=key: turn_to(key))
+            rows[key] = value
+            self.rule(card)
 
         def flip():
-            still.set(not still.get())
-            show(still.get())
-            lock()
+            pick["still"] = not pick["still"]
+            show(pick["still"])
+            turn_to("from" if pick["still"] else "to")
         show = self.switch(card, "지금까지 (아직 쓰는 중)", flip)
         show(to_now)
         self.round_off(card)
-        lock()
-        error = self.label(win, "", 13, RED)
-        error.pack(anchor="w", pady=(self.px(8), self.px(4)))
+
+        drum = self.card(win)
+        drum.pack(pady=(self.px(14), 0))
+        inside = tk.Frame(drum, bg=CARD, width=self.px(400), height=self.px(196))
+        inside.pack()
+        inside.pack_propagate(False)
+        self.round_off(drum)
+        note = self.label(win, "", 13, SUB)
+        note.pack(pady=(self.px(10), self.px(10)))
+
+        def turn_to(key):
+            if key == "to" and pick["still"]:
+                pick["still"] = False       # 끝을 누르면 '지금까지'가 풀린다
+                show(False)
+            pick["open"] = key
+            for w in inside.winfo_children():
+                w.destroy()
+            half, hour = to_12(pick[key][0])
+            columns = [(HALF, half, 84, False), ([str(h or 12) for h in range(12)], hour, 76, True),
+                       ([f"{m:02d}" for m in range(60)], pick[key][1], 76, True)]
+            if key == "from":
+                columns.insert(0, (names, pick["day"], 136, False))
+
+            def changed(at):
+                if key == "from":
+                    pick["day"], *at = at
+                pick[key] = [at[0] * 12 + at[1], at[2]]
+                tell()
+            self.wheels = Wheels(self, inside, columns, changed)
+            self.wheels.c.place(relx=.5, rely=.5, anchor="center")
+            self.wheels.c.focus_set()
+            tell()
+
+        def span():
+            return make_span(days[pick["day"]], pick["from"], None if pick["still"] else pick["to"], datetime.now())
+
+        def tell():
+            rows["from"].config(text=f"{names[pick['day']]}  {clock_text(*pick['from'])}")
+            rows["to"].config(text="지금" if pick["still"] else clock_text(*pick["to"]), fg=SUB if pick["still"] else BLUE)
+            try:
+                got = span()
+            except ValueError as e:
+                note.config(text=str(e), fg=RED)
+                go.turn("이 시간으로 검사", False)
+                return
+            last = time.time() if pick["still"] else got.until
+            minutes = max(0, round((last - got) / 60) if pick["still"] else int((last - got) // 60))
+            note.config(text=(f"{minutes // 60}시간 " if minutes >= 60 else "") + f"{minutes % 60}분 동안 쓴 흔적을 찾아요", fg=SUB)
+            go.turn("이 시간으로 검사", True)
 
         def done():
             try:
-                a, b, c, d = (int(x.get()) for x in boxes)
-                span = make_span(days[day.current()], (a, b), None if still.get() else (c, d), datetime.now())
-            except ValueError as e:
-                error.config(text=str(e) if "요" in str(e) else "시각을 숫자로 적어주세요")
+                got = span()
+            except ValueError:
+                tell()
                 return
             win.destroy()
-            self.set_start(span)
-        self.pill(win, "이 시간으로 검사", done, 400, 48).pack(fill="x")
+            self.set_start(got)
+        go = self.pill(win, "이 시간으로 검사", done, 400, 50)
+        go.pack()
         self.link(win, "취소", win.destroy).pack(pady=(self.px(4), 0))
+        turn_to("from")
+        win.bind("<Return>", lambda e: done())
         win.bind("<Escape>", lambda e: win.destroy())
         win.grab_set()
-        self.day_box = day
-        return win, boxes, still, done
+        return win, turn_to, tell, done
 
     def set_start(self, t):
         if self.busy or same_span(t, self.start):
@@ -965,6 +1193,9 @@ class App(tk.Tk):
             lines.append(("시작 시각을 찾지 못해 1시간 전으로 넣었어요. '시간 정하기'로 바꿔주세요", "", None))
         elif time.time() - self.start > 24 * 3600:
             lines.append(("시작 시각이 하루보다 전이라 앞사람 흔적이 섞였을 수 있어요. '시간 정하기'로 바꿔주세요", "", None))
+        elif same_span(self.start, self.points.get("켬", 0)) and self.points.get("로그인", 0) - self.start > 600:
+            lines.append(("PC를 켠 뒤 다른 사람이 먼저 썼다면 앞사람 것도 체크돼 있을 수 있어요", "로그인 시각으로",
+                          lambda: self.set_start(self.points["로그인"])))
         elif "깨움" in self.points and self.start < self.points["깨움"] - 1:
             lines.append(("켜져 있던 PC를 깨워서 쓰기 시작했다면 왼쪽에서 '절전 해제'를 고르세요", "", None))
         if core.until_of(self.start) < core.FOREVER:
@@ -1016,7 +1247,9 @@ class App(tk.Tk):
         order, sections = [core.HIGH, core.MID, core.ASK, core.KEEP], []
         for group, name in GROUPS[1:]:
             rows = sorted((i for i in self.shown if i.group == group), key=lambda i: order.index(i.level))
-            if rows:
+            if group == "로그인":
+                sections += [(title, [self.line_of(i) for i in some]) for title, some in grouped(rows)]
+            elif rows:
                 sections.append((name, [self.line_of(i) for i in rows]))
         if not sections:
             sections = [("", [{"key": "", "icon": self.icons["done"], "title": "이 조건에 맞는 항목이 없어요" if self.items
@@ -1026,7 +1259,10 @@ class App(tk.Tk):
 
     def line_of(self, it):
         by = f"{'AI' if it.by_ai else '규칙'} 판단 · {it.data['kind']} · " if it.action == "file" else ""
-        return {"key": it.id, "icon": self.checks[bool(it.checked)], "title": it.title, "sub": by + it.reason,
+        where = it.data.get("where")        # 위 제목에 '크롬 로그인'이라고 있으므로 줄에서는 뺀다
+        title = it.title.removesuffix(f" ({where})") if where else it.title
+        return {"key": it.id, "icon": self.checks[bool(it.checked)], "title": title, "sub": by + it.reason,
+                "names": it.data.get("names"),
                 "right": it.level, "tone": TONES[it.level]}
 
     def select(self, on):
