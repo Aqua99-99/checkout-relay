@@ -1165,8 +1165,9 @@ class CheckoutTest(unittest.TestCase):
                 self.assertEqual(list(gui.states.values()), ["지움", "못 지움", "지우는 중"])
                 win, turn_to, tell, done = gui.change_start()     # 휠을 돌려 시간을 고르는 창
                 gui.update()
-                gui.wheels.move(0, -1)                            # 어제
-                self.assertEqual(gui.pick["day"], 6)
+                day = gui.pick["day"]                             # 자정 직후에 검사하면 시작이 어제일 수 있다
+                gui.wheels.move(0, -1)                            # 하루 전
+                self.assertEqual(gui.pick["day"], day - 1)
                 turn_to("to")
                 self.assertFalse(gui.pick["still"])
                 gui.pick.update({"from": [9, 0], "to": [9, 0]})
