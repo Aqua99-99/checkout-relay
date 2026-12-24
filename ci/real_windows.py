@@ -150,6 +150,12 @@ subprocess.run(["cmdkey", f"/generic:{target}", "/user:demo", "/pass:x"], captur
 env = core.real_env()                            # 브라우저 폴더가 방금 처음 생겼을 수 있어 다시 찾는다
 for name, (_, _, data) in found.items():
     env.browsers = {k: v for k, v in env.browsers.items() if v != data and k != name} | {name: data}
+if "크롬" in found:                              # 진짜 구글 계정은 없으니, 연결하면 적히는 이름과 메일을 흉내 낸다
+    data = found["크롬"][2]
+    state = core._json(data / "Local State")
+    state.setdefault("profile", {}).setdefault("info_cache", {}).setdefault("Default", {}).update(
+        {"user_name": f"{MINE}@example.com", "gaia_name": MINE, "name": MINE})
+    core._write_json(data / "Local State", state)
 items, problems = core.scan(env, start)
 ai.judge(items, None)
 check("검사 중 오류 없음", not problems, "; ".join(problems))
@@ -169,6 +175,10 @@ check("고른 시간 밖에 생긴 로그인은 체크하지 않음",
 check("과제는 체크하지 않음", bool(by.get(homework.name) and not by[homework.name].checked))
 check("앞사람 파일은 목록에 없음", f"{PREV}.txt" not in by)
 
+linked = by.get("브라우저 계정 연결 (크롬)")
+check("크롬: 프로필에 남은 계정 이름을 찾음", bool(linked), strict=False)
+if linked:
+    linked.checked = True
 chosen = [i for i in items if i.checked]
 for item in chosen:                              # 이 검증이 만든 파일 말고 다른 파일은 지우지 않는다
     if item.action == "file" and MINE not in Path(item.data["path"]).read_text("utf-8", "ignore"):
@@ -201,6 +211,8 @@ for name, (exe, path, data) in found.items():
                               capture_output=True, timeout=60).returncode
     except subprocess.TimeoutExpired:
         code = "시간 초과"
+    if name == "크롬":
+        check("크롬: 다시 켜도 프로필에 내 이름이 없음", MINE not in (data / "Local State").read_text("utf-8"), strict=False)
     check(f"{name}: 정리한 뒤 다시 켜짐", code == 0, "" if code == 0 else str(code), strict=must)
 check("이력서 삭제", not resume.exists())
 check("과제 유지", homework.exists())

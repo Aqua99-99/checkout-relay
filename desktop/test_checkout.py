@@ -46,6 +46,52 @@ class CheckoutTest(unittest.TestCase):
         hist = self.root / "Chrome/Default/History"
         self.assertEqual(core._query(hist, "SELECT url FROM urls"), [("https://example.com/old",)])
 
+    def sign_in(self):
+        """크롬에 구글 계정을 연결한 모양: 계정 정보, 프로필 사진과 이름, 계정에서 내려받은 자료"""
+        chrome = self.root / "Chrome"
+        prof = chrome / "Default"
+        (prof / "Preferences").write_text(json.dumps({
+            "account_info": [{"email": "hong@example.com", "full_name": "홍길동"}], "keep": 1,
+            "google": {"services": {"account_id": "1", "last_username": "hong@example.com"}},
+            "profile": {"name": "길동", "gaia_info_picture_url": "x", "using_gaia_avatar": True}}), "utf-8")
+        (chrome / "Local State").write_text(json.dumps({"other": 2, "profile": {"info_cache": {
+            "Default": {"user_name": "hong@example.com", "gaia_name": "홍길동", "gaia_given_name": "길동", "name": "길동", "avatar_icon": "a",
+                        "gaia_picture_file_name": "Google Profile Picture.png", "use_gaia_picture": True},
+            "Profile 1": {"user_name": "prev@example.com", "gaia_name": "앞사람", "name": "앞사람"}}}}), "utf-8")
+        (prof / "Google Profile Picture.png").write_bytes(b"png")
+        (prof / "Accounts/Avatar Images").mkdir(parents=True)
+        (prof / "Accounts/Avatar Images/1").write_bytes(b"png")
+        (prof / "Sync Data/LevelDB").mkdir(parents=True)
+        (prof / "Bookmarks").write_text("{}", "utf-8")
+        return chrome, prof
+
+    def test_chrome_account_leaves_no_picture_or_name(self):
+        """이번에 연결한 구글 계정은 미리 체크하고, 지우면 사진과 이름까지 사라진다. 다른 프로필은 그대로다."""
+        chrome, prof = self.sign_in()
+        item = self.scan()["브라우저 계정 연결 (크롬)"]
+        self.assertTrue(item.checked)
+        self.assertIsNone(core.clean([item])[0][1])
+        self.assertNotIn("브라우저 계정 연결 (크롬)", self.scan())
+        texts = (prof / "Preferences").read_text("utf-8") + (chrome / "Local State").read_text("utf-8")
+        for word in ("hong@example.com", "홍길동", "길동"):
+            self.assertNotIn(word, texts)
+        state = json.loads((chrome / "Local State").read_text("utf-8"))
+        self.assertEqual(state["other"], 2)
+        self.assertEqual(state["profile"]["info_cache"]["Profile 1"]["gaia_name"], "앞사람")
+        self.assertEqual(json.loads((prof / "Preferences").read_text("utf-8"))["keep"], 1)
+        self.assertFalse((prof / "Google Profile Picture.png").exists() or (prof / "Accounts").exists() or (prof / "Sync Data").exists())
+        self.assertTrue((prof / "Bookmarks").exists())
+        self.assertFalse(list(chrome.rglob("*.checkout")))
+
+    def test_chrome_account_from_before_is_not_checked(self):
+        _, prof = self.sign_in()
+        core._execute(core._cookie_db(prof), [("UPDATE cookies SET creation_utc=? WHERE host_key='.google.com'", (core.to_chrome(self.start - 9000),))])
+        self.assertFalse(self.scan()["브라우저 계정 연결 (크롬)"].checked)
+        pref = json.loads((prof / "Preferences").read_text("utf-8"))             # 연결은 끊겼는데 사진과 이름만 남은 경우도 찾는다
+        pref["account_info"] = []
+        (prof / "Preferences").write_text(json.dumps(pref), "utf-8")
+        self.assertIn("브라우저 계정 연결 (크롬)", self.scan())
+
     def test_firefox_keeps_old_and_bookmarks(self):
         got = self.scan()
         self.assertTrue(got["깃허브 로그인 (파이어폭스)"].checked)

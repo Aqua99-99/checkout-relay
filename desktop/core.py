@@ -495,10 +495,15 @@ def scan_browser(name, root, start):
         # 2) 브라우저 자체에 로그인한 계정
         linked = _browser_accounts(prof)
         if linked:
+            # 크롬에 로그인하면 구글 로그인 쿠키도 그때 생긴다. 모두 이번에 생겼을 때만 내가 연결한 것으로 본다
+            made = [r[2] for r in rows if _same_site(r[0], "google.com") and r[1] in GOOGLE_COOKIES]
+            ours = name == "크롬" and bool(made) and all(since <= t <= until for t in made)
             items.append(Item(
-                f"account:{key}", "로그인", f"브라우저 계정 연결 ({where})", ASK,
-                "북마크와 비밀번호가 동기화될 수 있어요. 내 계정이면 체크하세요",
-                False, "account", {**base, "where": where, "names": often(
+                f"account:{key}", "로그인", f"브라우저 계정 연결 ({where})", HIGH if ours else ASK,
+                f"이번에 {where}에 연결한 계정이에요. 지우지 않으면 오른쪽 위에 내 사진과 이름이 남고, "
+                "북마크와 비밀번호가 동기화될 수 있어요" if ours else
+                f"{where} 오른쪽 위에 사진과 이름이 보이는 계정이에요. 북마크와 비밀번호가 동기화될 수 있어요. 내 계정이면 체크하세요",
+                ours, "account", {**base, "where": where, "names": often(
                     mask_mail(a.get("email")) for a in linked if isinstance(a, dict))}))
 
         # 3) 저장된 비밀번호 (값은 읽지 않고 개수만 센다)
@@ -570,11 +575,77 @@ def scan_browser(name, root, start):
     return items
 
 
-def _browser_accounts(prof):
+GOOGLE_COOKIES = next(names for site, _, names in LOGIN_COOKIES if site == "구글")
+
+# 계정에 딸려 내려받은 것. 연결을 끊으면 이 PC에 있을 이유가 없고, 로컬에만 저장한 것은 여기에 없다
+ACCOUNT_FILES = ("Google Profile Picture.png", "Edge Profile Picture.png", "Accounts", "Login Data For Account", "Login Data For Account-journal",
+                 "Account Web Data", "Account Web Data-journal", "AccountBookmarks", "AccountBookmarks.bak", "Sync Data")
+
+
+def _json(path):
     try:
-        return json.loads((prof / "Preferences").read_text("utf-8")).get("account_info") or []
-    except (OSError, ValueError, AttributeError):
-        return []
+        found = json.loads(path.read_text("utf-8"))
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_json(path, value):
+    """쓰다가 꺼져도 설정이 깨지지 않게 옆에 다 쓴 뒤 바꿔 넣는다."""
+    new = path.with_name(path.name + ".checkout")
+    new.write_text(json.dumps(value, ensure_ascii=False), "utf-8")
+    os.replace(new, path)
+
+
+def _profile_card(prof):
+    """크롬이 프로필 밖(Local State)에 따로 적어 두는 프로필 이름과 사진 정보."""
+    state = _json(prof.parent / "Local State")
+    card = state.get("profile", {}).get("info_cache", {}).get(prof.name) if isinstance(state.get("profile"), dict) else None
+    return state, card if isinstance(card, dict) else {}
+
+
+def _browser_accounts(prof):
+    linked = _json(prof / "Preferences").get("account_info") or []
+    if linked:
+        return linked
+    card = _profile_card(prof)[1]               # 연결은 끊겼는데 사진과 이름만 남은 경우
+    if card.get("user_name") or card.get("gaia_name"):
+        return [{"email": card.get("user_name", "")}]
+    return []
+
+
+def _forget_account(prof):
+    _execute(prof / "Web Data", [("DELETE FROM token_service", ())])
+    for name in ("Preferences", "Secure Preferences"):
+        path = prof / name
+        pref = _json(path)
+        if not pref:
+            continue
+        pref.pop("account_info", None)
+        services = pref.get("google", {}).get("services", {})
+        for k in ("account_id", "last_account_id", "last_username", "last_gaia_id", "last_signed_in_username", "username"):
+            services.pop(k, None)
+        who = pref.get("profile", {})
+        for k in [k for k in who if k.startswith("gaia_")]:
+            who.pop(k)
+        if "using_gaia_avatar" in who:
+            who["using_gaia_avatar"] = False
+        if name == "Preferences" and who.get("name"):
+            who.update({"name": "사용자 1", "using_default_name": True, "using_default_avatar": True})
+        _write_json(path, pref)
+    state, card = _profile_card(prof)
+    if card:
+        for k in [k for k in card if k.startswith("gaia_") or k.startswith("last_downloaded_gaia_") or k in ("hosted_domain", "shortcut_name")]:
+            card.pop(k)
+        card.update({"user_name": "", "name": "사용자 1", "is_using_default_name": True, "is_using_default_avatar": True,
+                     "use_gaia_picture": False, "is_consented_primary_account": False})
+        _write_json(prof.parent / "Local State", state)
+    for name in ACCOUNT_FILES:
+        path = prof / name
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
 
 
 def _remove_recent(path, start):
@@ -685,17 +756,7 @@ def _clean_browser(action, d):
                 for tail in SIDE:
                     _remove_recent(prof / (name + tail), span)
     elif action == "account":
-        _execute(prof / "Web Data", [("DELETE FROM token_service", ())])
-        for name in ("Preferences", "Secure Preferences"):
-            path = prof / name
-            if not path.is_file():
-                continue
-            pref = json.loads(path.read_text("utf-8"))
-            pref.pop("account_info", None)
-            services = pref.get("google", {}).get("services", {})
-            for k in ("account_id", "last_account_id", "last_username", "last_gaia_id", "username"):
-                services.pop(k, None)
-            path.write_text(json.dumps(pref, ensure_ascii=False), "utf-8")
+        _forget_account(prof)
 
 
 def _forget_sites_in_preferences(prof, since, until):
