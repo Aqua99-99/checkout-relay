@@ -1024,6 +1024,37 @@ class CheckoutTest(unittest.TestCase):
             if old:
                 sys.modules["app"] = old
 
+    def test_close_apps_waits_and_retries_only_mine(self):
+        """창을 닫아도 뒤에 남거나 다시 켜지는 브라우저를 끝까지 끄고, 다른 계정의 것은 세지도 끄지도 않는다."""
+        from types import SimpleNamespace
+        from unittest import mock
+        life, calls = {"chrome.exe": 2, "msedge.exe": 1}, []
+
+        def run(args, timeout=15):
+            calls.append(args)
+            self.assertIn("SESSION eq 3", args)
+            if args[0] == "taskkill" and "/F" in args:
+                life[args[-1]] = life[args[-1]] - 1
+            return SimpleNamespace(stdout="".join(f'"{k}","1"\n' for k, v in life.items() if v > 0))
+        with mock.patch.object(core, "_run", run), mock.patch.object(core.time, "sleep"), \
+                mock.patch.object(core, "_session", lambda: ["/FI", "SESSION eq 3"]):
+            self.assertEqual(core.close_apps(["chrome.exe", "msedge.exe"]), [])
+            life["chrome.exe"] = 99
+            self.assertEqual(core.close_apps(["chrome.exe"]), ["chrome.exe"])      # 끝까지 안 꺼지면 알려준다
+            self.assertEqual(core.close_apps([]), [])
+        self.assertNotIn("/F", calls[0])                                          # 처음에는 정상 종료를 부탁한다
+
+    def test_note_can_be_closed(self):
+        from unittest import mock
+        app = self.load_app()
+        gui = app.App.__new__(app.App)
+        gui.first, gui.problems, gui.note_box, gui.notices = True, [], mock.MagicMock(), mock.MagicMock()
+        text = "로그인할 때 저절로 켜지게 해뒀어요"
+        gui.close_note(text)
+        self.assertIn(text, gui.closed)
+        self.assertFalse(gui.first)
+        gui.notices.assert_called_once()
+
     def test_filter_changes_view_not_checks(self):
         app = self.load_app()
         items = list(self.scan().values())

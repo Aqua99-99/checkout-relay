@@ -269,26 +269,44 @@ APPS = {"chrome.exe": "크롬", "msedge.exe": "엣지", "whale.exe": "웨일", "
         "KakaoTalk.exe": "카카오톡"}
 
 
+def _session():
+    """내 윈도우 로그인의 번호. 다른 계정이 켜 둔 프로그램은 내 것도 아니고 닫을 수도 없어 구분한다."""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    number = ctypes.c_ulong()
+    if not ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(number)):
+        return []
+    return ["/FI", f"SESSION eq {number.value}"]
+
+
+def _alive(exes):
+    out = _run(["tasklist", *_session(), "/FO", "CSV", "/NH"]).stdout.lower()
+    return [exe for exe in exes if f'"{exe.lower()}"' in out]
+
+
 def running_apps(env, exes=None):
-    """켜져 있는 프로그램. exes를 주면 그것만, 아니면 브라우저와 카톡을 본다."""
+    """내 계정에서 켜져 있는 프로그램. exes를 주면 그것만, 아니면 브라우저와 카톡을 본다."""
     if env.test or sys.platform != "win32":
         return []
-    out = _run(["tasklist", "/FO", "CSV", "/NH"]).stdout.lower()
-    return [exe for exe in (APPS if exes is None else exes) if f'"{exe.lower()}"' in out]
+    return _alive(APPS if exes is None else exes)
 
 
 def close_apps(exes):
-    """먼저 정상 종료를 부탁하고, 남아 있으면 강제로 끈다. 끝까지 남은 것을 돌려준다."""
-    if not exes:
-        return []
-    for exe in exes:
-        _run(["taskkill", "/IM", exe])
-    time.sleep(2)
-    for exe in exes:
-        _run(["taskkill", "/F", "/T", "/IM", exe])
-    time.sleep(1)
-    out = _run(["tasklist", "/FO", "CSV", "/NH"]).stdout.lower()
-    return [exe for exe in exes if f'"{exe.lower()}"' in out]
+    """먼저 정상 종료를 부탁하고, 남아 있으면 강제로 끈다. 끝까지 남은 것을 돌려준다.
+    창을 닫아도 뒤에서 계속 돌거나 다시 켜지는 브라우저가 있어, 정말 꺼질 때까지 몇 번 더 한다."""
+    left = list(exes)
+    for tries, force in enumerate(([], ["/F", "/T"], ["/F", "/T"], ["/F", "/T"])):
+        if not left:
+            break
+        for exe in left:
+            _run(["taskkill", *force, *_session(), "/IM", exe])
+        for _ in range(6 if tries else 4):
+            time.sleep(0.5)
+            left = _alive(left)
+            if not left:
+                break
+    return left
 
 
 # ---------------------------------------------------------------- 브라우저

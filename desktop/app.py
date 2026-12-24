@@ -454,6 +454,8 @@ class Wheels:
 
 
 class App(tk.Tk):
+    closed = frozenset()                    # ✕로 닫은 알림. 다시 검사하면 비운다
+
     def __init__(self):
         super().__init__()
         self.s = max(1.0, self.winfo_fpixels("1i") / 96)
@@ -945,6 +947,7 @@ class App(tk.Tk):
         if self.busy:
             return
         self.sleeping, self.sent = False, False
+        self.closed = frozenset()
         self.waiting("이 PC에 남은 흔적을 찾고 있어요", "찾기만 하고, 지우는 것은 직접 고른 뒤에 해요", SCAN_STEPS)
         self.ai_row()
         self.note = self.label(self.wait_box, "", 13, SUB, justify="center")
@@ -1258,7 +1261,9 @@ class App(tk.Tk):
         self.label(main, status, 13, SUB).pack(anchor="w", pady=(self.px(1), self.px(12)))
         self.news_box = tk.Frame(main, bg=BG)
         self.news_box.pack(fill="x")
-        self.notices(main, problems)
+        self.note_box = tk.Frame(main, bg=BG)
+        self.note_box.pack(fill="x")
+        self.notices(self.note_box, problems)
 
         tools = tk.Frame(main, bg=BG)
         tools.pack(fill="x", padx=(0, self.px(10)), pady=(0, self.px(12)))
@@ -1357,6 +1362,7 @@ class App(tk.Tk):
             lines.append(("클립보드나 실행 기록은 시각이 안 남아서 시간과 상관없이 보여요. 체크를 확인해주세요", "", None))
         if problems:
             lines.append(("검사 못 한 부분: " + " / ".join(problems[:3]), "", None))
+        lines = [line for line in lines if line[0] not in self.closed]
         if not lines:
             return
         card = self.card(main, NOTE)
@@ -1364,12 +1370,23 @@ class App(tk.Tk):
         for n, (text, button, command) in enumerate(lines):
             row = tk.Frame(card, bg=NOTE)
             row.pack(fill="x", padx=self.px(8), pady=(self.px(6) if n == 0 else 0, self.px(6)))
+            self.link(row, "✕", lambda text=text: self.close_note(text), 13, "#8A7430").pack(side="right")
             if command:
                 self.link(row, button, command, 14).pack(side="right")
             word = self.label(row, text, 13, "#4A3A00", anchor="w")
             word.pack(side="left", fill="x", expand=True, padx=(self.px(8), self.px(4)))
             word.bind("<Configure>", lambda e, word=word: word.config(wraplength=max(self.px(200), e.width - self.px(4))))
         self.round_off(card)
+
+    def close_note(self, text):
+        """알림 한 줄을 닫는다. 목록과 체크는 그대로 둔다."""
+        self.closed = self.closed | {text}
+        if text.startswith("로그인할 때 저절로"):
+            self.first = False              # 처음 한 번만 알리는 줄이라 다시 검사해도 띄우지 않는다
+        for part in self.note_box.winfo_children():
+            part.destroy()
+        self.note_box.config(height=1)      # 비어도 높이가 남지 않게
+        self.notices(self.note_box, self.problems)
 
     def take_picks(self):
         """AI가 추천한 개인 서류를 체크한다. 사람이 단추를 눌렀을 때만 부르고, 지우기 전에 이름을 한 번 더 보여준다."""
